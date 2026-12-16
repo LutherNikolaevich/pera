@@ -480,6 +480,7 @@ export function sanitizeData(raw, { todayStr, currencies, defaultCategory, defau
       Number.isFinite(openingCash) && Math.abs(openingCash) <= AMOUNT_MAX ? Math.round(openingCash * 100) / 100 : 0,
     dailyBudgetSince: isRealDate(s.dailyBudgetSince) ? s.dailyBudgetSince : null,
     monthStartDay: clampStartDay(s.monthStartDay),
+    carryOver: s.carryOver === true,
     resetCarryMonthly: s.resetCarryMonthly === true,
     todaySources: s.todaySources === 'custom' ? 'custom' : 'all',
     todayCash: migrating ? sourceTypes.includes('cash') : typeof s.todayCash === 'boolean' ? s.todayCash : true,
