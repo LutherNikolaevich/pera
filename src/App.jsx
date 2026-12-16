@@ -6158,6 +6158,20 @@ export default function App() {
                     )}
                   </div>
                   <div className="field">
+                    <span id="carry-over-label">Carry over</span>
+                    <fieldset className="radio-seg" aria-labelledby="carry-over-label">
+                      <label>
+                        <input type="radio" name="carryOver" value="on" defaultChecked={carryOver} />
+                        <span>On</span>
+                      </label>
+                      <label>
+                        <input type="radio" name="carryOver" value="off" defaultChecked={!carryOver} />
+                        <span>Off</span>
+                      </label>
+                    </fieldset>
+                    <small>Off: each day starts fresh. On: leftovers and overspending carry to tomorrow.</small>
+                  </div>
+                  <div className="field">
                     <span id="today-sources-label">Today shows</span>
                     <fieldset className="radio-seg" aria-labelledby="today-sources-label">
                       <label>
@@ -6289,19 +6303,6 @@ export default function App() {
                       ))}
                     </select>
                   </label>
-                  <div className="field">
-                    <span id="carry-over-label">Carry over</span>
-                    <fieldset className="radio-seg" aria-labelledby="carry-over-label">
-                      <label>
-                        <input type="radio" name="carryOver" value="on" defaultChecked={carryOver} />
-                        <span>On</span>
-                      </label>
-                      <label>
-                        <input type="radio" name="carryOver" value="off" defaultChecked={!carryOver} />
-                        <span>Off</span>
-                      </label>
-                    </fieldset>
-                  </div>
                   {carryOver && (
                     <div className="field">
                       <span id="carry-months-label">At the start of each month</span>
