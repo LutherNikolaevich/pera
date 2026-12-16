@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeBudget, foldDelta, cashOnlyBaseFix, suggestDaily, dueBillingDates, cashBalance } from '../src/budget.js';
+import { computeBudget, foldDelta, cashOnlyBaseFix, suggestDaily, dueBillingDates, cashBalance, uncountedReason } from '../src/budget.js';
 import { sanitizeData } from '../src/sanitize.js';
 
 const todayStr = '2026-11-23';
-const settings = { dailyBudget: 100, dailyRolloverStartDate: '2026-11-20', dailyBudgetSince: '2026-11-01', rolloverBase: 0 };
+const settings = { dailyBudget: 100, carryOver: true, dailyRolloverStartDate: '2026-11-20', dailyBudgetSince: '2026-11-01', rolloverBase: 0 };
 const accounts = [
   { id: 'bank', type: 'bank' },
   { id: 'wallet', type: 'ewallet' }
@@ -405,8 +405,36 @@ test('scoped balance follows live balances and the today sources', async () => {
   assert.equal(scopedBalance({}), 0);
 });
 
+test('carry over is off unless enabled', () => {
+  const off = { ...settings, carryOver: false };
+  const b = computeBudget({
+    settings: off,
+    expenses: [{ amount: 30, date: '2026-11-21' }, { amount: 20, date: todayStr }],
+    income: [{ amount: 5, date: todayStr }],
+    todayStr,
+    accounts
+  });
+  assert.equal(b.rolloverCarryover, 0);
+  assert.equal(b.availableToday, 100 - 20 + 5);
+  assert.ok(b.dayRows.every((r) => r.carried === 0));
+  assert.equal(b.dayRows.find((r) => r.date === '2026-11-21').spent, 30);
+  assert.equal(foldDelta(off, todayStr, { amount: 20, date: '2026-11-10' }, 'expense', accounts), 0);
+  assert.equal(uncountedReason(off, todayStr, '2026-11-22'), 'no-carry');
+  assert.equal(uncountedReason(off, todayStr, todayStr), null);
+  const missing = computeBudget({ settings: { ...settings, carryOver: undefined }, expenses: [], income: [], todayStr });
+  assert.equal(missing.rolloverCarryover, 0);
+  assert.equal(missing.availableToday, 100);
+});
+
+test('sanitize leaves carry over off unless explicitly enabled', () => {
+  const opts = { todayStr, currencies: ['$'], defaultCategory: 'Other', defaultSettings: { currency: '$', alertThreshold: 80 } };
+  assert.equal(sanitizeData({ settings: {} }, opts).settings.carryOver, false);
+  assert.equal(sanitizeData({ settings: { carryOver: true } }, opts).settings.carryOver, true);
+  assert.equal(sanitizeData({ settings: { carryOver: 'yes' } }, opts).settings.carryOver, false);
+});
+
 test('an old carry window still yields a carried total but a bounded history list', () => {
-  const settings = { dailyBudget: 10, dailyRolloverStartDate: '2020-01-01', rolloverBase: 0, monthStartDay: 1 };
+  const settings = { dailyBudget: 10, carryOver: true, dailyRolloverStartDate: '2020-01-01', rolloverBase: 0, monthStartDay: 1 };
   const budget = computeBudget({ settings, expenses: [], income: [], todayStr: '2026-11-10' });
   const days = Math.round((Date.parse('2026-11-10') - Date.parse('2020-01-01')) / 86400000);
   assert.equal(budget.rolloverCarryover, days * 10);

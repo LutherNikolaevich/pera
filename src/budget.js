@@ -125,9 +125,17 @@ export const cashBalance = ({ settings = {}, expenses = [], income = [], transfe
 export function computeBudget({ settings, expenses, income, todayStr, accounts = [] }) {
   const daily = Number(settings.dailyBudget) || 0;
   const hasDaily = daily > 0;
+  const carryOn = settings.carryOver === true;
   const activeDays = dailyDaysOf(settings);
   const dailyOn = (ds) => (activeDays.includes(parseDate(ds).getDay()) ? daily : 0);
-  const { start, base } = carryWindow(settings, todayStr);
+  const { start, base } = carryOn
+    ? carryWindow(settings, todayStr)
+    : {
+        start: isDateStr(settings.dailyBudgetSince)
+          ? settings.dailyBudgetSince
+          : settings.dailyRolloverStartDate || todayStr,
+        base: 0
+      };
 
   const spentBy = new Map();
   const earnedBy = new Map();
@@ -152,12 +160,12 @@ export function computeBudget({ settings, expenses, income, todayStr, accounts =
     const windowStart = daysBetween(start, todayStr) > HISTORY_DAY_ROWS ? addDays(todayStr, -HISTORY_DAY_ROWS) : start;
     for (let ds = start; ds < todayStr; ds = addDays(ds, 1)) {
       const spent = spentBy.get(ds) || 0;
-      carry += dailyOn(ds) - spent + (earnedBy.get(ds) || 0);
+      if (carryOn) carry += dailyOn(ds) - spent + (earnedBy.get(ds) || 0);
       if (ds < windowStart) continue;
       dayRows.push({
         date: ds,
         spent,
-        carried: carry,
+        carried: carryOn ? carry : 0,
         offDay: dailyOn(ds) === 0,
         income: incBy.get(ds) || [],
         expenses: expBy.get(ds) || []
@@ -169,7 +177,7 @@ export function computeBudget({ settings, expenses, income, todayStr, accounts =
   const dailyToday = dailyOn(todayStr);
   const spentToday = spentBy.get(todayStr) || 0;
   const earnedToday = earnedBy.get(todayStr) || 0;
-  const rolloverCarryover = hasDaily ? carry : 0;
+  const rolloverCarryover = hasDaily && carryOn ? carry : 0;
   return {
     hasDaily,
     start,
@@ -184,6 +192,7 @@ export function computeBudget({ settings, expenses, income, todayStr, accounts =
 }
 
 const carriedDelta = (settings, todayStr, entry, kind) => {
+  if (settings.carryOver !== true) return 0;
   if (!entry || !(Number(settings.dailyBudget) > 0) || !isDateStr(entry.date)) return 0;
   const { start } = carryWindow(settings, todayStr);
   const since = settings.dailyBudgetSince || settings.dailyRolloverStartDate || start;
@@ -206,6 +215,7 @@ export const cashOnlyBaseFix = (settings, expenses, income, todayStr) => {
 
 export const uncountedReason = (settings, todayStr, date) => {
   if (!(Number(settings.dailyBudget) > 0) || !isDateStr(date)) return null;
+  if (settings.carryOver !== true) return date < todayStr ? 'no-carry' : null;
   const { start } = carryWindow(settings, todayStr);
   if (date >= start) return null;
   if (carriedDelta(settings, todayStr, { date, amount: 1 }, 'expense') !== 0) return null;

@@ -4,6 +4,7 @@ import { has, round2, withAccount, dropAccount, accountLinks, restoreAccount, ap
 
 const settings = {
   dailyBudget: 10,
+  carryOver: true,
   dailyRolloverStartDate: '2026-11-01',
   dailyBudgetSince: '2026-10-01',
   rolloverBase: 0,
@@ -63,6 +64,12 @@ test('a custom cash-only scope leaves account entries out of the base', () => {
   const cashOnly = { ...settings, todaySources: 'custom', todayCash: true, todayAccountIds: [] };
   const account = { id: 2, date: '2026-10-05', amount: 5, category: 'Food', accountId: 'a1' };
   assert.equal(applyEntryChange(state({ settings: cashOnly }), 'expense', null, account, '2026-11-10').settings.rolloverBase, 0);
+});
+
+test('with carry over off past entries leave the base alone', () => {
+  const off = { ...settings, carryOver: false };
+  const entry = { id: 1, date: '2026-10-05', amount: 5, category: 'Food' };
+  assert.equal(applyEntryChange(state({ settings: off }), 'expense', null, entry, '2026-11-10').settings.rolloverBase, 0);
 });
 
 test('an entry already in the list is not added twice', () => {

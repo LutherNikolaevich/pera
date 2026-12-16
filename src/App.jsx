@@ -230,6 +230,7 @@ const makeDefaultState = () => ({
     cashBalance: 0,
     dailyBudgetSince: null,
     monthStartDay: 1,
+    carryOver: false,
     resetCarryMonthly: false,
     todaySources: 'all',
     todayCash: true,
@@ -1446,6 +1447,7 @@ export default function App() {
   const savedDailyDays = dailyDaysOf(data.settings);
 
   const monthStartDay = clampStartDay(data.settings.monthStartDay);
+  const carryOver = data.settings.carryOver === true;
   const resetCarryMonthly = data.settings.resetCarryMonthly === true;
   const period = periodBounds(todayStr, monthStartDay);
   const inPeriod = (e) => !!e.date && e.date >= period.start && e.date < period.end;
@@ -1497,7 +1499,7 @@ export default function App() {
       what: items.slice(0, 2).join(', ') || (r.offDay ? 'No budget that day' : 'Nothing spent')
     };
   });
-  if (hasDaily && rolloverBase !== 0) {
+  if (hasDaily && carryOver && rolloverBase !== 0) {
     dayRows.push({
       date: 'base',
       base: true,
@@ -3468,9 +3470,11 @@ export default function App() {
       const newDaily = Number(next.dailyBudget) || 0;
       const oldDays = dailyDaysOf(cur);
       const newDays = dailyDaysOf(next);
+      const carryChanged = (next.carryOver === true) !== (cur.carryOver === true);
       const rateChanged =
         newDaily !== oldDaily ||
         !sameDays(oldDays, newDays) ||
+        carryChanged ||
         (next.resetCarryMonthly === true) !== (cur.resetCarryMonthly === true) ||
         (next.resetCarryMonthly === true && clampStartDay(next.monthStartDay) !== clampStartDay(cur.monthStartDay));
       if (rateChanged) {
@@ -3482,7 +3486,7 @@ export default function App() {
           accounts: d.accounts
         });
         next.dailyRolloverStartDate = todayStr;
-        next.rolloverBase = oldDaily > 0 && newDaily > 0 ? round2(live.rolloverCarryover) : 0;
+        next.rolloverBase = !carryChanged && oldDaily > 0 && newDaily > 0 ? round2(live.rolloverCarryover) : 0;
         if (!(newDaily > 0)) next.dailyBudgetSince = null;
         else if (!(oldDaily > 0)) next.dailyBudgetSince = todayStr;
         else if (!isDateStr(cur.dailyBudgetSince)) next.dailyBudgetSince = live.start;
@@ -3527,6 +3531,7 @@ export default function App() {
       dailyBudget: daily,
       alertThreshold: Math.min(100, Math.max(50, Number(fd.get('alertThreshold')) || 80)),
       monthStartDay: clampStartDay(fd.get('monthStartDay')),
+      carryOver: fd.get('carryOver') === 'on',
       resetCarryMonthly: fd.get('carryMonths') === 'fresh',
       todaySources: fd.get('todaySources') === 'custom' ? 'custom' : 'all',
       todayCash: fd.get('todayCash') != null,
@@ -3542,6 +3547,7 @@ export default function App() {
       dailyBudget: Number(cur.dailyBudget) || 0,
       alertThreshold: Number(cur.alertThreshold) || 80,
       monthStartDay: clampStartDay(cur.monthStartDay),
+      carryOver: cur.carryOver === true,
       resetCarryMonthly: cur.resetCarryMonthly === true,
       todaySources: cur.todaySources === 'custom' ? 'custom' : 'all',
       todayCash: cur.todayCash === true,
@@ -3942,7 +3948,9 @@ export default function App() {
   const summaryLabel = hasDaily
     ? [
         `${dayOff ? 'Off day' : 'Daily'} ${fmt(dailyToday)}`,
-        `${rolloverCarryover < 0 ? 'minus' : 'plus'} carried ${fmt(Math.abs(rolloverCarryover))}`,
+        ...(carryOver
+          ? [`${rolloverCarryover < 0 ? 'minus' : 'plus'} carried ${fmt(Math.abs(rolloverCarryover))}`]
+          : []),
         ...(earnedToday > 0 ? [`plus income ${fmt(earnedToday)}`] : []),
         `minus spent ${fmt(spentToday)}`
       ].join(', ')
@@ -4508,12 +4516,14 @@ export default function App() {
                             <dt>{dayOff ? 'Off day' : 'Daily'}</dt>
                             <dd><Money value={dailyToday} sym={sym} /></dd>
                           </div>
-                          <div>
-                            <dt>Carried</dt>
-                            <dd className={rolloverCarryover < 0 ? 'neg' : 'pos'}>
-                              <Money value={rolloverCarryover} sym={sym} />
-                            </dd>
-                          </div>
+                          {carryOver && (
+                            <div>
+                              <dt>Carried</dt>
+                              <dd className={rolloverCarryover < 0 ? 'neg' : 'pos'}>
+                                <Money value={rolloverCarryover} sym={sym} />
+                              </dd>
+                            </div>
+                          )}
                           <div>
                             <dt>Income</dt>
                             <dd className={earnedToday > 0 ? 'pos' : ''}><Money value={earnedToday} sym={sym} /></dd>
@@ -4577,7 +4587,7 @@ export default function App() {
                         {earlierOpen && (
                           <>
                             <span>Spent</span>
-                            <span>Carried</span>
+                            {carryOver && <span>Carried</span>}
                           </>
                         )}
                       </button>
@@ -4588,16 +4598,18 @@ export default function App() {
                         <span className="d">{row.base ? 'BEFORE' : stampDate(row.date)}</span>
                         <span className="what">{row.what}</span>
                         <span className="n">{row.base ? '' : fmt(row.spent)}</span>
-                        <span className={`mini-stamp ${row.carried < 0 ? 'debt' : ''}`}>
-                          <span className="sr-only">{row.carried < 0 ? 'Debt carried ' : 'Carried '}</span>
-                          <Mark dir={row.carried < 0 ? -1 : 1} />{fmt(row.carried)}
-                        </span>
+                        {carryOver && (
+                          <span className={`mini-stamp ${row.carried < 0 ? 'debt' : ''}`}>
+                            <span className="sr-only">{row.carried < 0 ? 'Debt carried ' : 'Carried '}</span>
+                            <Mark dir={row.carried < 0 ? -1 : 1} />{fmt(row.carried)}
+                          </span>
+                        )}
                       </div>
                     ))}
                     </div>
                     {hasDaily && todaysEntries.length === 0 && dayRows.length === 0 && (
                       <p className="ledger-empty">
-                        First day. Whatever you don't spend carries to tomorrow.
+                        {carryOver ? "First day. Whatever you don't spend carries to tomorrow." : 'First day. Each day starts fresh.'}
                       </p>
                     )}
                   </div>
@@ -6128,7 +6140,9 @@ export default function App() {
                       aria-describedby="set-daily-help"
                     />
                     <small id="set-daily-help">
-                      Leftovers carry to tomorrow; overspending carries as debt.
+                      {carryOver
+                        ? 'Leftovers carry to tomorrow; overspending carries as debt.'
+                        : 'Each day starts fresh; nothing carries over.'}
                     </small>
                     {perDayLeft > 0 && perDayLeft !== baseDaily && (
                       <small className="suggest">
@@ -6215,7 +6229,7 @@ export default function App() {
                     summary={[
                       daysLabel(savedDailyDays),
                       `month starts ${ordinal(monthStartDay)}`,
-                      resetCarryMonthly ? 'start fresh' : 'keep the carry',
+                      carryOver ? (resetCarryMonthly ? 'start fresh' : 'keep the carry') : 'no carry',
                       `warn at ${data.settings.alertThreshold}%`
                     ].join(' · ')}
                   />
@@ -6276,18 +6290,33 @@ export default function App() {
                     </select>
                   </label>
                   <div className="field">
-                    <span id="carry-months-label">At the start of each month</span>
-                    <fieldset className="radio-seg" aria-labelledby="carry-months-label">
+                    <span id="carry-over-label">Carry over</span>
+                    <fieldset className="radio-seg" aria-labelledby="carry-over-label">
                       <label>
-                        <input type="radio" name="carryMonths" value="keep" defaultChecked={!resetCarryMonthly} />
-                        <span>Keep the carry</span>
+                        <input type="radio" name="carryOver" value="on" defaultChecked={carryOver} />
+                        <span>On</span>
                       </label>
                       <label>
-                        <input type="radio" name="carryMonths" value="fresh" defaultChecked={resetCarryMonthly} />
-                        <span>Start fresh</span>
+                        <input type="radio" name="carryOver" value="off" defaultChecked={!carryOver} />
+                        <span>Off</span>
                       </label>
                     </fieldset>
                   </div>
+                  {carryOver && (
+                    <div className="field">
+                      <span id="carry-months-label">At the start of each month</span>
+                      <fieldset className="radio-seg" aria-labelledby="carry-months-label">
+                        <label>
+                          <input type="radio" name="carryMonths" value="keep" defaultChecked={!resetCarryMonthly} />
+                          <span>Keep the carry</span>
+                        </label>
+                        <label>
+                          <input type="radio" name="carryMonths" value="fresh" defaultChecked={resetCarryMonthly} />
+                          <span>Start fresh</span>
+                        </label>
+                      </fieldset>
+                    </div>
+                  )}
                   <label className="field">
                     <span>Warn me at (% of monthly budget)</span>
                     <input name="alertThreshold" type="number" inputMode="numeric" defaultValue={data.settings.alertThreshold} min="50" max="100" />
@@ -6815,7 +6844,9 @@ export default function App() {
                   <small id="date-hint" className="hint when-hint">
                     {sheetDateReason === 'closed-month'
                       ? "That month started fresh, so this won't change today's number."
-                      : "Before your daily budget started, so this won't change today's number."}
+                      : sheetDateReason === 'no-carry'
+                        ? "Carry over is off, so past days don't change today's number."
+                        : "Before your daily budget started, so this won't change today's number."}
                   </small>
                 )}
               </div>
@@ -7276,7 +7307,7 @@ export default function App() {
           {introStep === 3 && introSaved && (
             <>
               <p className="intro-lead">
-                Here's your daily number for the rest of this month. Spend less and the rest carries to tomorrow.
+                Here's your daily number for the rest of this month. You can turn carry over on in settings.
               </p>
               <div className="well intro-well" style={{ '--level': '1' }}>
                 <span className="intro-label">You can spend today</span>
