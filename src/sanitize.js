@@ -1,4 +1,15 @@
-import { isDateStr, clampStartDay, cashOnlyBaseFix, parseDate, toDateStr, addDays, planEach, PLAN_FREQUENCIES, parseAmount } from './budget.js';
+import {
+  isDateStr,
+  clampStartDay,
+  cashOnlyBaseFix,
+  dailyDaysOf,
+  parseDate,
+  toDateStr,
+  addDays,
+  planEach,
+  PLAN_FREQUENCIES,
+  parseAmount
+} from './budget.js';
 
 export const AMOUNT_MAX = 999999999;
 export const NOTE_MAX = 80;
@@ -9,7 +20,7 @@ export const PLAN_EVERY_DAYS_MAX = 365;
 const ID_MAX = 64;
 const CARRY_MAX = 1e12;
 
-export const validAmount = (v) => {
+const validAmount = (v) => {
   if (v === '' || v === null || typeof v === 'boolean') return false;
   const n = Number(v);
   return Number.isFinite(n) && n > 0 && n <= AMOUNT_MAX;
@@ -17,7 +28,7 @@ export const validAmount = (v) => {
 
 const clip = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
-export const isRealDate = (v) => isDateStr(v) && toDateStr(parseDate(v)) === v;
+const isRealDate = (v) => isDateStr(v) && toDateStr(parseDate(v)) === v;
 
 const CLOCK = /^\d{1,2}:\d{2}$/;
 
@@ -33,7 +44,7 @@ export const parseEntryClock = (exp) => {
   return null;
 };
 
-export const csvCell = (v) => {
+const csvCell = (v) => {
   let s = String(v ?? '');
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return `"${s.replace(/"/g, '""')}"`;
@@ -94,7 +105,7 @@ const parseCsvRows = (raw) => {
       }
       continue;
     }
-    if (ch === '"') {
+    if (ch === '"' && cell === '') {
       inQuotes = true;
     } else if (ch === ',') {
       row.push(cell);
@@ -163,14 +174,25 @@ export const parseCsv = (text, { todayStr, zeroDecimal = false, accounts = [], d
 
   for (let r = 1; r < rows.length; r += 1) {
     const row = rows[r];
-    const amount = parseAmount(unescapeCsvCell(row[iAmt]), zeroDecimal);
+    const rawAmt = unescapeCsvCell(row[iAmt]);
+    const neg = rawAmt.startsWith('-');
+    const amount = parseAmount(neg ? rawAmt.slice(1) : rawAmt, zeroDecimal);
     if (!validAmount(amount)) {
       dropped += 1;
       continue;
     }
-    const kind = iType >= 0 ? unescapeCsvCell(row[iType]).toLowerCase() : 'expense';
+    const rawType = iType >= 0 ? unescapeCsvCell(row[iType]).toLowerCase() : '';
+    if (neg && (rawType === 'income' || rawType === 'transfer')) {
+      dropped += 1;
+      continue;
+    }
+    const kind = rawType || 'expense';
     const rawDate = iDate >= 0 ? unescapeCsvCell(row[iDate]) : '';
-    const date = isRealDate(rawDate) ? rawDate : todayStr;
+    if (rawDate && !isRealDate(rawDate)) {
+      dropped += 1;
+      continue;
+    }
+    const date = rawDate || todayStr;
     const rawTime = iTime >= 0 ? unescapeCsvCell(row[iTime]) : '';
     const time = parseEntryClock({ time: rawTime });
     const note = iNote >= 0 ? clip(unescapeCsvCell(row[iNote]), NOTE_MAX) : '';
@@ -442,6 +464,7 @@ export function sanitizeData(raw, { todayStr, currencies, defaultCategory, defau
     seenAccountIds.add(key);
     todayAccountIds.push(a.id);
   }
+  const openingCash = typeof s.cashBalance === 'boolean' ? NaN : Number(s.cashBalance);
   const settings = {
     currency:
       currencies.includes(s.currency) || (typeof s.currency === 'string' && /^\S{1,4}$/.test(s.currency))
@@ -452,7 +475,9 @@ export function sanitizeData(raw, { todayStr, currencies, defaultCategory, defau
     alertThreshold: Number.isFinite(threshold) ? Math.min(100, Math.max(50, threshold)) : defaultSettings.alertThreshold,
     dailyRolloverStartDate: isRealDate(s.dailyRolloverStartDate) ? s.dailyRolloverStartDate : todayStr,
     rolloverBase: Number.isFinite(base) && Math.abs(base) <= CARRY_MAX ? base : 0,
-    skipWeekends: s.skipWeekends === true,
+    dailyDays: dailyDaysOf(s),
+    cashBalance:
+      Number.isFinite(openingCash) && Math.abs(openingCash) <= AMOUNT_MAX ? Math.round(openingCash * 100) / 100 : 0,
     dailyBudgetSince: isRealDate(s.dailyBudgetSince) ? s.dailyBudgetSince : null,
     monthStartDay: clampStartDay(s.monthStartDay),
     resetCarryMonthly: s.resetCarryMonthly === true,

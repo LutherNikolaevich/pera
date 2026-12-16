@@ -5,6 +5,7 @@ import ReactDOM from 'react-dom/client';
 import App, { announceNewBuild } from './App.jsx';
 import ConsentBanner from './ConsentBanner.jsx';
 import { initConsent } from './consent.js';
+import { readMigratedStorage } from './logic.js';
 
 initConsent();
 
@@ -21,13 +22,7 @@ document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
 });
 
-const readSaved = () => {
-  try {
-    return localStorage.getItem('pera_data_v1');
-  } catch {
-    return null;
-  }
-};
+const readSaved = () => readMigratedStorage(localStorage, 'pera_data_v1', 'stdynt_data_v1');
 
 const saveCopy = (text) => {
   const d = new Date();

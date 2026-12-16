@@ -50,8 +50,8 @@ import {
   clampStartDay,
   computeBudget,
   computeMonthlyCash,
+  isCash,
   inTodayScope,
-  foldDelta,
   uncountedReason,
   parseAmount,
   evalAmountExpr,
@@ -61,14 +61,19 @@ import {
   loanEntry,
   loanRemaining,
   startSubscription,
-  paidBeforeTracking,
   loanSummary,
   planEach,
   planDueDate,
   PLAN_FREQUENCIES,
-  accountBalance
+  accountBalance,
+  cashBalance,
+  scopedBalance,
+  dailyDaysOf,
+  ALL_DAYS,
+  WEEKDAYS
 } from './budget.js';
 import { prefersReducedMotion, useNearViewport, useWindowedRows } from './perf.jsx';
+import { useSheetMotion } from './useSheetMotion.js';
 import {
   has,
   round2,
@@ -78,7 +83,8 @@ import {
   restoreAccount,
   applyEntryChange,
   syncDebtFromEntry,
-  orderMoneyViews
+  orderMoneyViews,
+  readMigratedStorage
 } from './logic.js';
 import { ConsentCard } from './ConsentBanner.jsx';
 import Shell from './Shell.jsx';
@@ -108,7 +114,23 @@ const CURRENCIES = [
 
 const ZERO_DECIMAL_CURRENCIES = new Set(['¥', '₩', '₫', 'Rp']);
 
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DAY_FULL_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const WEEKENDS = [0, 6];
+const sameDays = (days, other) => days.length === other.length && days.every((d, i) => d === other[i]);
+const dayModeOf = (days) =>
+  sameDays(days, ALL_DAYS) ? 'every' : sameDays(days, WEEKDAYS) ? 'weekdays' : 'custom';
+const daysLabel = (days) =>
+  sameDays(days, ALL_DAYS)
+    ? 'Every day'
+    : sameDays(days, WEEKDAYS)
+      ? 'Weekdays'
+      : sameDays(days, WEEKENDS)
+        ? 'Weekends'
+        : days.map((d) => DAY_NAMES[d]).join(', ');
+
 const STORAGE_KEY = 'pera_data_v1';
+const LEGACY_STORAGE_KEY = 'stdynt_data_v1';
 
 const INKS = [
   'oklch(78% 0.1 289deg)',
@@ -204,7 +226,8 @@ const makeDefaultState = () => ({
     alertThreshold: 80,
     dailyRolloverStartDate: getLocalTodayStr(),
     rolloverBase: 0,
-    skipWeekends: false,
+    dailyDays: [...ALL_DAYS],
+    cashBalance: 0,
     dailyBudgetSince: null,
     monthStartDay: 1,
     resetCarryMonthly: false,
@@ -291,8 +314,6 @@ const logoHue = (name) => {
   return h;
 };
 
-const SUB_SORT_KEYS = ['service', 'day', 'next', 'account', 'monthly', 'annual'];
-
 const INCOME_FILTER = '\u0000income';
 
 const rejectField = (input, message) => {
@@ -328,6 +349,8 @@ const byWhen = (a, b) =>
   (Number(b.id) || 0) - (Number(a.id) || 0);
 
 const UNDO_MS = 5000;
+const TOAST_EXIT_MS = 200;
+const FAB_MENU_EXIT_MS = 160;
 
 const TREND_PERIODS = 5;
 const TREND_FILL_SHARE = 72;
@@ -389,19 +412,16 @@ window.addEventListener('beforeinstallprompt', setInstallPrompt);
 window.addEventListener('appinstalled', () => setInstallPrompt(null));
 const IOS_NOT_INSTALLED = navigator.standalone === false;
 const INSTALL_HINT_KEY = 'pera_install_hint_off';
+const LEGACY_INSTALL_HINT_KEY = 'stdynt_install_hint_off';
 const BACKUP_NUDGE_KEY = 'pera_backup_nudge';
-const readInstallHintOff = () => {
-  try {
-    return localStorage.getItem(INSTALL_HINT_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
+const LEGACY_BACKUP_NUDGE_KEY = 'stdynt_backup_nudge';
+const readInstallHintOff = () => readMigratedStorage(localStorage, INSTALL_HINT_KEY, LEGACY_INSTALL_HINT_KEY) === '1';
 
 const UI_PREFS_KEY = 'pera_ui_prefs';
+const LEGACY_UI_PREFS_KEY = 'stdynt_ui_prefs';
 const readUiPrefs = () => {
   try {
-    return JSON.parse(localStorage.getItem(UI_PREFS_KEY)) || {};
+    return JSON.parse(readMigratedStorage(localStorage, UI_PREFS_KEY, LEGACY_UI_PREFS_KEY)) || {};
   } catch {
     return {};
   }
@@ -410,9 +430,38 @@ const readUiPrefs = () => {
 const lastUiPrefs = readUiPrefs();
 
 const isPhoneLayout = () => typeof window !== 'undefined' && window.matchMedia?.('(max-width: 639px)').matches;
+const isFinePointer = () =>
+  typeof window !== 'undefined' && window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
+
+// On wide screens a dialog scales from the control that opened it.
+const dialogOrigin = () => {
+  if (typeof window === 'undefined' || !window.matchMedia?.('(min-width: 640px)').matches) return null;
+  const active = document.activeElement;
+  let rect =
+    active && active !== document.body && typeof active.getBoundingClientRect === 'function'
+      ? active.getBoundingClientRect()
+      : null;
+  if (!rect || (!rect.width && !rect.height)) rect = document.querySelector('.fab')?.getBoundingClientRect() ?? null;
+  if (!rect || (!rect.width && !rect.height)) return null;
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+};
+
+const applyDialogOrigin = (el, point) => {
+  if (!el) return;
+  if (!point) {
+    el.style.transformOrigin = '';
+    return;
+  }
+  // The sheet is centred in the viewport on wide screens (margin: auto).
+  const left = (window.innerWidth - el.offsetWidth) / 2;
+  const top = (window.innerHeight - el.offsetHeight) / 2;
+  const ox = Math.min(Math.max(point.x - left, 0), el.offsetWidth);
+  const oy = Math.min(Math.max(point.y - top, 0), el.offsetHeight);
+  el.style.transformOrigin = `${ox}px ${oy}px`;
+};
 
 const runViewTransition = (kind, commit) => {
-  if (typeof document === 'undefined' || !document.startViewTransition || prefersReducedMotion()) {
+  if (typeof document === 'undefined' || !document.startViewTransition) {
     commit();
     return Promise.resolve();
   }
@@ -606,7 +655,10 @@ function MoneyFit({ parts, sym, className = '' }) {
   );
 }
 
-const Money = ({ value, sym, sign }) => <MoneyFit sym={sym} parts={[{ value, sign }]} />;
+const Money = ({ value, sym }) => {
+  const tweened = useTweened(value);
+  return <MoneyFit sym={sym} parts={[{ value: tweened }]} />;
+};
 
 const Mark = ({ dir }) => (
   <span className="u-mark" aria-hidden="true">
@@ -734,10 +786,11 @@ const readState = (parsed, todayStr) => {
 };
 
 const UNREADABLE_KEY = `${STORAGE_KEY}_unreadable`;
+const LEGACY_UNREADABLE_KEY = `${LEGACY_STORAGE_KEY}_unreadable`;
 
 const loadInitialData = () => {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    const saved = readMigratedStorage(localStorage, STORAGE_KEY, LEGACY_STORAGE_KEY);
     if (!saved) return { state: makeDefaultState(), corrupted: false, dropped: 0 };
     const parsed = JSON.parse(saved);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -770,11 +823,15 @@ const loadInitialData = () => {
 export default function App() {
   const [{ state: initialData, corrupted: initialCorrupted, dropped: initialDropped }] = useState(loadInitialData);
   const [data, setData] = useState(initialData);
+  const dataRef = useRef(data);
+  dataRef.current = data;
   const [storageCorrupted, setStorageCorrupted] = useState(initialCorrupted);
   const [saveFailed, setSaveFailed] = useState(false);
   const [droppedSeen, setDroppedSeen] = useState(false);
   const [undo, setUndo] = useState(null);
+  const [lostUndo, setLostUndo] = useState(null);
   const undoTimerRef = useRef(null);
+  const shownUndoRef = useRef(null);
 
   const [view, setView] = useState(readRoute);
   const viewRef = useRef(view);
@@ -785,9 +842,12 @@ export default function App() {
   const [stampKey, setStampKey] = useState(0);
   const [sheetClosing, setSheetClosing] = useState(false);
   const addSheetRef = useRef(null);
+  const loanSheetRef = useRef(null);
   const [addSheetClosing, setAddSheetClosing] = useState(false);
   const [addSheetKind, setAddSheetKind] = useState('account');
   const [fabOpen, setFabOpen] = useState(false);
+  const [fabLeaving, setFabLeaving] = useState(false);
+  const fabWasOpenRef = useRef(false);
   const [editing, setEditing] = useState(null);
   const [sheetKind, setSheetKind] = useState('expense');
   const [notice, setNotice] = useState('');
@@ -803,6 +863,7 @@ export default function App() {
   const rowSuppressClickRef = useRef(false);
   useEffect(() => {
     if (view !== 'categories') setPeriodOffset(0);
+    if (view !== 'loans') setRowEdit((r) => (r?.list === 'debts' ? null : r));
     setFabOpen(false);
     setSubMenu(null);
     clearRowPress();
@@ -828,7 +889,31 @@ export default function App() {
   const [focusCat, setFocusCat] = useState(null);
   const sheetRef = useRef(null);
   const amountInputRef = useRef(null);
-  const dragRef = useRef(null);
+  const sheetFocusTimerRef = useRef(0);
+  const addSheetFocusTimerRef = useRef(0);
+  const cancelSheetFocus = () => {
+    if (sheetFocusTimerRef.current) {
+      clearTimeout(sheetFocusTimerRef.current);
+      sheetFocusTimerRef.current = 0;
+    }
+  };
+  const cancelAddSheetFocus = () => {
+    if (addSheetFocusTimerRef.current) {
+      clearTimeout(addSheetFocusTimerRef.current);
+      addSheetFocusTimerRef.current = 0;
+    }
+  };
+  const sheetMotion = useSheetMotion(sheetRef, setSheetClosing, {
+    canDrag: isPhoneLayout,
+    reducedMotion: prefersReducedMotion,
+    onGrab: cancelSheetFocus,
+    haptic: () => buzz(8)
+  });
+  const addSheetMotion = useSheetMotion(addSheetRef, setAddSheetClosing, {
+    canDrag: isPhoneLayout,
+    reducedMotion: prefersReducedMotion,
+    onGrab: cancelAddSheetFocus
+  });
   const [scrolled, setScrolled] = useState(false);
   const [todayStr, setTodayStr] = useState(getLocalTodayStr);
   const [historyPages, setHistoryPages] = useState(1);
@@ -840,10 +925,16 @@ export default function App() {
   const [amountExpr, setAmountExpr] = useState('');
   const [noticeKey, setNoticeKey] = useState(0);
   const [settingsFormKey, setSettingsFormKey] = useState(0);
+  const [dailyDaysDraft, setDailyDaysDraft] = useState(() => dailyDaysOf(data.settings));
+  const [dailyDaysMode, setDailyDaysMode] = useState(() => dayModeOf(dailyDaysDraft));
+  useEffect(() => {
+    const days = dailyDaysOf(data.settings);
+    setDailyDaysDraft(days);
+    setDailyDaysMode(dayModeOf(days));
+  }, [settingsFormKey]);
   const [historyNearRef, historyNear] = useNearViewport();
   const [trendNearRef, trendNear] = useNearViewport();
 
-  const [loanScrollEl, setLoanScrollEl] = useState(null);
   const [subsScrollEl, setSubsScrollEl] = useState(null);
   const [historyScrollEl, setHistoryScrollEl] = useState(null);
 
@@ -869,16 +960,15 @@ export default function App() {
   const [rowEdit, setRowEdit] = useState(null);
   const [acctMenu, setAcctMenu] = useState(null);
   const [loanFilter, setLoanFilter] = useState(lastUiPrefs.loanFilter || 'all');
-  const [loanSort, setLoanSort] = useState(lastUiPrefs.loanSort || { key: 'due', dir: 'asc' });
   const [subSort, setSubSort] = useState(lastUiPrefs.subSort || { key: 'next', dir: 'asc' });
   const [subTotalMode, setSubTotalMode] = useState(lastUiPrefs.subTotalMode || 'mo');
 
   useEffect(() => {
     try {
-      localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ loanFilter, loanSort, subSort, subTotalMode }));
+      localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ loanFilter, subSort, subTotalMode }));
     } catch {
     }
-  }, [loanFilter, loanSort, subSort, subTotalMode]);
+  }, [loanFilter, subSort, subTotalMode]);
 
   useEffect(() => {
     if (!acctMenu) return undefined;
@@ -903,7 +993,9 @@ export default function App() {
   const [sheetDate, setSheetDate] = useState('');
   const [sheetNote, setSheetNote] = useState('');
   const [sheetTime, setSheetTime] = useState('');
-  const [sheetWhenOpen, setSheetWhenOpen] = useState(false);
+  const [sheetExtraOpen, setSheetExtraOpen] = useState(false);
+  const [amountOpsOpen, setAmountOpsOpen] = useState(false);
+  const [accountsTab, setAccountsTab] = useState('balances');
   const [loanMore, setLoanMore] = useState({});
   const persistAskedRef = useRef(false);
   const [fileBusy, setFileBusy] = useState(null);
@@ -938,7 +1030,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    let lastY = window.scrollY;
     let ticking = false;
     const onScroll = () => {
       if (ticking) return;
@@ -947,7 +1038,6 @@ export default function App() {
         const max = document.documentElement.scrollHeight - window.innerHeight;
         const y = Math.min(Math.max(0, window.scrollY), max);
         setScrolled(y > 4);
-        lastY = y;
         ticking = false;
       });
     };
@@ -1085,6 +1175,34 @@ export default function App() {
     if (undo) armUndoTimer();
     return () => clearTimeout(undoTimerRef.current);
   }, [undo]);
+
+  useEffect(() => {
+    if (undo) {
+      shownUndoRef.current = undo;
+      setLostUndo(null);
+      return undefined;
+    }
+    const last = shownUndoRef.current;
+    shownUndoRef.current = null;
+    if (!last || prefersReducedMotion()) return undefined;
+    setLostUndo(last);
+    const t = setTimeout(() => setLostUndo(null), TOAST_EXIT_MS);
+    return () => clearTimeout(t);
+  }, [undo]);
+
+  useEffect(() => {
+    if (fabOpen) {
+      fabWasOpenRef.current = true;
+      setFabLeaving(false);
+      return undefined;
+    }
+    if (!fabWasOpenRef.current) return undefined;
+    fabWasOpenRef.current = false;
+    if (prefersReducedMotion()) return undefined;
+    setFabLeaving(true);
+    const t = setTimeout(() => setFabLeaving(false), FAB_MENU_EXIT_MS);
+    return () => clearTimeout(t);
+  }, [fabOpen]);
 
   useEffect(() => {
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
@@ -1259,11 +1377,42 @@ export default function App() {
     [accounts, data.expenses, data.income, data.transfers, data.goals]
   );
   const balanceOf = (acc) => balances.get(acc.id) ?? 0;
-  const sumBalances = (type) => round2(accounts.reduce((s, a) => s + (type && a.type !== type ? 0 : balanceOf(a)), 0));
-  const overdraftAccounts = accounts.filter((a) => balanceOf(a) < 0);
-  const deficitTotal = round2(overdraftAccounts.reduce((s, a) => s + balanceOf(a), 0));
+  const cashTotal = useMemo(
+    () =>
+      cashBalance({
+        settings: data.settings,
+        expenses: data.expenses,
+        income: data.income,
+        transfers: data.transfers,
+        goals: data.goals
+      }),
+    [data.settings, data.expenses, data.income, data.transfers, data.goals]
+  );
+  const todayBalance = useMemo(
+    () =>
+      scopedBalance({
+        settings: data.settings,
+        accounts: data.accounts,
+        expenses: data.expenses,
+        income: data.income,
+        transfers: data.transfers,
+        goals: data.goals
+      }),
+    [data.settings, data.accounts, data.expenses, data.income, data.transfers, data.goals]
+  );
+  const accountRows = [
+    { id: null, name: 'Cash', type: 'cash', live: cashTotal, isCashRow: true },
+    ...accounts.map((a) => ({ ...a, live: balanceOf(a), isCashRow: false }))
+  ];
+  const sumBalances = (type) =>
+    round2(
+      type
+        ? accounts.filter((a) => a.type === type).reduce((s, a) => s + balanceOf(a), 0)
+        : cashTotal + accounts.reduce((s, a) => s + balanceOf(a), 0)
+    );
+  const overdraftAccounts = accountRows.filter((a) => a.live < 0);
+  const deficitTotal = round2(overdraftAccounts.reduce((s, a) => s + a.live, 0));
   const beforeDeficit = round2(sumBalances() - deficitTotal);
-  const grossBalances = round2(accounts.reduce((s, a) => s + Math.abs(balanceOf(a)), 0));
   const defaultAccountId =
     data.prefs.lastAccount === 'none' ? null : (accountOf(data.prefs.lastAccount) || accounts[0])?.id ?? null;
   const readAccountId = (control) => {
@@ -1294,7 +1443,7 @@ export default function App() {
   const baseDaily = Number(data.settings.dailyBudget) || 0;
   const hasBudgetSet = monthlyBudget > 0 || baseDaily > 0;
   const hasDaily = baseDaily > 0;
-  const skipWeekends = data.settings.skipWeekends === true;
+  const savedDailyDays = dailyDaysOf(data.settings);
 
   const monthStartDay = clampStartDay(data.settings.monthStartDay);
   const resetCarryMonthly = data.settings.resetCarryMonthly === true;
@@ -1329,7 +1478,7 @@ export default function App() {
   const { dailyToday, rolloverCarryover, availableToday, spentToday, earnedToday } = budget;
   const startStr = budget.start;
   const rolloverBase = budget.base;
-  const weekendOff = hasDaily && dailyToday === 0;
+  const dayOff = hasDaily && dailyToday === 0;
 
   const todaysEntries = [
     ...data.expenses.filter((e) => e.date === todayStr && inTodayScope(e, data.settings, data.accounts)).map(asKind('expense')),
@@ -1345,7 +1494,7 @@ export default function App() {
       date: r.date,
       spent: r.spent,
       carried: r.carried,
-      what: items.slice(0, 2).join(', ') || (r.weekendOff ? 'Weekend, no budget' : 'Nothing spent')
+      what: items.slice(0, 2).join(', ') || (r.offDay ? 'No budget that day' : 'Nothing spent')
     };
   });
   if (hasDaily && rolloverBase !== 0) {
@@ -1357,8 +1506,6 @@ export default function App() {
     });
   }
 
-  const monthlyExpenses = data.expenses.filter(inPeriod);
-  const subLoggedThisPeriod = (sub) => paidBeforeTracking(sub, period) || monthlyExpenses.some((e) => e.subId === sub.id);
   const activeSubs = data.subscriptions.filter((sub) => !sub.paused);
   const subsMonthly = activeSubs.reduce((s, sub) => s + Number(sub.cost || 0), 0);
   const subsAnnual = round2(subsMonthly * 12);
@@ -1383,22 +1530,6 @@ export default function App() {
   const toggleSubSort = (key) =>
     setSubSort((s) => ({ key, dir: s.key === key && s.dir === 'asc' ? 'desc' : 'asc' }));
   const nextSub = subRows.filter((r) => r.next).sort((a, b) => a.next.localeCompare(b.next))[0];
-  const upcomingBills = [];
-  for (const sub of activeSubs) {
-    const day = Math.round(Number(sub.billingDay));
-    if (!(day >= 1 && day <= 31)) continue;
-    const start = parseDate(todayStr);
-    for (let m = 0; m < 2; m++) {
-      const month = new Date(start.getFullYear(), start.getMonth() + m, 1);
-      const dim = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
-      const date = toDateStr(new Date(month.getFullYear(), month.getMonth(), Math.min(day, dim)));
-      if (date >= todayStr && date <= addDays(todayStr, 30)) {
-        upcomingBills.push({ sub, date, days: daysBetween(todayStr, date) });
-      }
-    }
-  }
-  upcomingBills.sort((a, b) => a.date.localeCompare(b.date) || a.sub.name.localeCompare(b.sub.name));
-  const upcomingTotal = upcomingBills.reduce((s, b) => s + Number(b.sub.cost || 0), 0);
   const editingSub =
     rowEdit?.list === 'subscriptions' ? data.subscriptions.find((s) => s.id === rowEdit.id) || null : null;
   const billInLabel = (days) =>
@@ -1413,7 +1544,9 @@ export default function App() {
     income: data.income,
     transfers: data.transfers,
     subscriptions: data.subscriptions,
-    period
+    period,
+    settings: data.settings,
+    accounts: data.accounts
   });
   const totalMonthlyCommitted = spentMonthlyExpenses + subsPending;
   const monthAvailable = monthlyBudget + incomeMonthly + movedMonthly;
@@ -1564,19 +1697,14 @@ export default function App() {
     (next.querySelector('.ht-open') ?? next).focus();
   };
 
-  const hasAnyEntries =
-    data.expenses.length + data.income.length + data.subscriptions.length + data.debts.length + accounts.length > 0;
   const lastFriday = lastFridayStr(todayStr);
   const { lastBackup } = data.prefs;
-  const backupDue = hasAnyEntries && !storageCorrupted && !(lastBackup >= lastFriday);
+  const hasLoggedEntries = data.expenses.length + data.income.length > 0;
+  const backupDue = hasLoggedEntries && !storageCorrupted && !(lastBackup >= lastFriday);
   const backupNotifiedRef = useRef(false);
   useEffect(() => {
     if (!backupDue || backupNotifiedRef.current || notice || undo) return;
-    let nudgedOn = '';
-    try {
-      nudgedOn = localStorage.getItem(BACKUP_NUDGE_KEY) || '';
-    } catch {
-    }
+    const nudgedOn = readMigratedStorage(localStorage, BACKUP_NUDGE_KEY, LEGACY_BACKUP_NUDGE_KEY) || '';
     if (nudgedOn === todayStr) return;
     backupNotifiedRef.current = true;
     try {
@@ -1586,7 +1714,7 @@ export default function App() {
     say(
       lastBackup
         ? `Time for your weekly backup. Last one was ${stampDate(lastBackup).toLowerCase().replace(/^0/, '')}.`
-        : 'No backup yet. Back one up from Settings.'
+        : 'No backup yet. Save a copy in Settings.'
     );
   }, [backupDue, notice, undo, lastBackup, todayStr]);
 
@@ -1603,57 +1731,38 @@ export default function App() {
     overdue: loanRows.filter((r) => r.sum.status === 'overdue').length,
     paid: loanRows.filter((r) => r.sum.status === 'paid').length
   };
+  const loanFilterOptions = [
+    ['all', 'All'],
+    ['active', 'Active'],
+    ['overdue', 'Overdue'],
+    ['paid', 'Paid']
+  ].filter(([value]) => loanCounts[value] > 0 && !(value === 'active' && loanCounts.active === loanCounts.all));
   const shownLoans = loanRows.filter(
     ({ sum }) => loanFilter === 'all' || (loanFilter === 'active' ? sum.status !== 'paid' : sum.status === loanFilter)
   );
-  const loanName = (debt) => (debt.note || '').trim() || debt.person;
   const activeLoans = loanRows.filter(({ sum }) => sum.status !== 'paid');
-  const sortedLoans = [...shownLoans].sort((a, b) => {
-    const sign = loanSort.dir === 'asc' ? 1 : -1;
-    const value = ({ debt, sum }) =>
-      loanSort.key === 'balance' ? sum.remaining : loanSort.key === 'progress' ? sum.progress : sum.nextDue || '9999-12-31';
-    const av = value(a);
-    const bv = value(b);
-    if (av === bv) return loanName(a.debt).localeCompare(loanName(b.debt));
-    return av < bv ? -sign : sign;
-  });
-  const shownOwed = round2(
-    sortedLoans.filter(({ debt }) => debt.type === 'i_owe').reduce((s, { sum }) => s + sum.remaining, 0)
-  );
-  const shownOwedToMe = round2(
-    sortedLoans.reduce((s, { sum }) => s + sum.remaining, 0) - shownOwed
-  );
-  const toggleLoanSort = (key) =>
-    setLoanSort((s) => ({ key, dir: s.key === key ? (s.dir === 'asc' ? 'desc' : 'asc') : key === 'due' ? 'asc' : 'desc' }));
-  const loanSortHeader = (key, label) => {
-    const active = loanSort.key === key;
-    return (
-      <th scope="col" aria-sort={active ? (loanSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-        <button type="button" className={`loan-th-sort ${active ? 'is-active' : ''}`} onClick={() => toggleLoanSort(key)}>
-          {label}
-          <span className="loan-th-arrow" aria-hidden="true">
-            {active ? (loanSort.dir === 'asc' ? '↑' : '↓') : '↕'}
-          </span>
-        </button>
-      </th>
-    );
-  };
-  const loanAggregate = activeLoans.reduce(
-    (acc, { debt, sum }) => ({ total: acc.total + (Number(debt.amount) || 0), paid: acc.paid + sum.paid }),
-    { total: 0, paid: 0 }
-  );
-  const loanPayoffPct = loanAggregate.total > 0 ? Math.round((loanAggregate.paid / loanAggregate.total) * 100) : 0;
-  const duesTimeline = activeLoans
-    .flatMap(({ debt, sum }) =>
-      sum.schedule
-        .filter((r) => r.status !== 'paid' && r.due)
-        .map((r) => ({ due: r.due, amount: Math.round((r.amount - r.paid) * 100) / 100, name: loanName(debt), id: debt.id }))
-    )
-    .sort((a, b) => a.due.localeCompare(b.due));
-  const upcomingDues = duesTimeline.slice(0, 6);
   const duesThisMonth = round2(
-    duesTimeline.filter((d) => d.due.slice(0, 7) === todayStr.slice(0, 7)).reduce((s, d) => s + d.amount, 0)
+    activeLoans
+      .flatMap(({ sum }) =>
+        sum.schedule
+          .filter((r) => r.status !== 'paid' && r.due && r.due.slice(0, 7) === todayStr.slice(0, 7))
+          .map((r) => Math.round((r.amount - r.paid) * 100) / 100)
+      )
+      .reduce((s, amount) => s + amount, 0)
   );
+  const editingLoan = rowEdit?.list === 'debts' ? data.debts.find((d) => d.id === rowEdit.id) || null : null;
+  const editingLoanSum = editingLoan ? loanSummary(editingLoan, todayStr) : null;
+
+  useEffect(() => {
+    const el = loanSheetRef.current;
+    if (!el) return;
+    if (editingLoan) {
+      if (!el.open) el.showModal();
+      if (rowEdit?.pay) requestAnimationFrame(() => el.querySelector('input[name="paid"]')?.focus());
+    } else if (el.open) {
+      el.close();
+    }
+  }, [editingLoan?.id, rowEdit?.pay]);
 
   const sheetCategories =
     editing && !categories.some((c) => c.name === editing.category) && editing.category
@@ -1702,9 +1811,28 @@ export default function App() {
     setSheetKind(exp?.kind || kind);
     setSheetClosing(false);
     setAmountExpr('');
-    setSheetWhenOpen(!duplicating && !!exp?.date && exp.date !== liveToday);
+    setSheetExtraOpen(false);
+    setAmountOpsOpen(false);
+    cancelSheetFocus();
+    const origin = dialogOrigin();
+    const fine = isFinePointer();
+    const focusAmount = () => {
+      try {
+        amountInputRef.current?.focus({ preventScroll: true });
+      } catch {
+        amountInputRef.current?.focus();
+      }
+    };
+    sheetMotion.reset();
     if (!sheetRef.current?.open) sheetRef.current?.showModal();
-    amountInputRef.current?.focus();
+    applyDialogOrigin(sheetRef.current, origin);
+    if (fine) focusAmount();
+    else {
+      sheetFocusTimerRef.current = setTimeout(() => {
+        sheetFocusTimerRef.current = 0;
+        if (sheetRef.current?.open && !sheetMotion.isInteracting()) focusAmount();
+      }, 340);
+    }
     requestAnimationFrame(() => {
       const form = sheetRef.current?.querySelector('form');
       if (!form) return;
@@ -1734,7 +1862,7 @@ export default function App() {
       }
       const recentRow = sheetRef.current?.querySelector('.recent-row');
       if (recentRow) recentRow.scrollLeft = 0;
-      amountInputRef.current?.focus();
+      if (fine) focusAmount();
     });
   };
 
@@ -1743,7 +1871,7 @@ export default function App() {
     if (!form) return;
     form.elements.amount.value = entry.amount;
     form.elements.amount.setCustomValidity('');
-    setAmountExpr('');
+    setAmountExpr(String(entry.amount));
     if (entry.category) form.elements.category.value = entry.category;
     form.elements.note.value = entry.note || '';
     if (form.elements.accountId && accountOf(entry.accountId)) form.elements.accountId.value = String(entry.accountId);
@@ -1751,23 +1879,19 @@ export default function App() {
     form.querySelector('button[type="submit"]')?.focus();
   };
   const closeSheet = (after) => {
-    if (sheetClosing) return;
-    setSheetClosing(true);
-    setTimeout(() => {
-      sheetRef.current?.close();
-      if (sheetRef.current) {
-        sheetRef.current.style.transform = '';
-        sheetRef.current.style.transition = '';
-      }
-      setSheetClosing(false);
-      if (typeof after === 'function') after();
-    }, 240);
+    cancelSheetFocus();
+    sheetMotion.close(after);
   };
 
   const openAddSheet = (kind = 'account', preset = null) => {
     setAddSheetKind(kind);
     setAddSheetClosing(false);
+    cancelAddSheetFocus();
+    const origin = dialogOrigin();
+    const fine = isFinePointer();
+    addSheetMotion.reset();
     if (!addSheetRef.current?.open) addSheetRef.current?.showModal();
+    applyDialogOrigin(addSheetRef.current, origin);
     requestAnimationFrame(() => {
       const form = addSheetRef.current?.querySelector('form');
       form?.reset();
@@ -1781,79 +1905,29 @@ export default function App() {
         if ('fromId' in preset && form.elements.fromId) form.elements.fromId.value = sideValue(preset.fromId);
         if ('toId' in preset && form.elements.toId) form.elements.toId.value = sideValue(preset.toId);
         if ('amount' in preset && form.elements.amount) form.elements.amount.value = String(preset.amount);
-        if (form.elements.amount) {
-          form.elements.amount.focus();
-          return;
-        }
       }
-      addSheetRef.current?.querySelector('input, select')?.focus();
+      let target = addSheetRef.current?.querySelector('input, select');
+      if (kind === 'transfer' && preset && form?.elements.amount) target = form.elements.amount;
+      if (!target) return;
+      const focusTarget = () => {
+        try {
+          target.focus({ preventScroll: true });
+        } catch {
+          target.focus();
+        }
+      };
+      if (fine) focusTarget();
+      else {
+        addSheetFocusTimerRef.current = setTimeout(() => {
+          addSheetFocusTimerRef.current = 0;
+          if (addSheetRef.current?.open && target.isConnected && !addSheetMotion.isInteracting()) focusTarget();
+        }, 340);
+      }
     });
   };
   const closeAddSheet = () => {
-    if (addSheetClosing) return;
-    setAddSheetClosing(true);
-    setTimeout(() => {
-      addSheetRef.current?.close();
-      if (addSheetRef.current) {
-        addSheetRef.current.style.transform = '';
-        addSheetRef.current.style.transition = '';
-      }
-      setAddSheetClosing(false);
-    }, 240);
-  };
-
-  const onAddSheetDragStart = (e) => {
-    if (!isPhoneLayout() || e.button > 0 || e.target.closest('button')) return;
-    dragRef.current = { y: e.clientY, t: performance.now(), dy: 0 };
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    if (addSheetRef.current) addSheetRef.current.style.transition = 'none';
-  };
-  const onAddSheetDragMove = (e) => {
-    const drag = dragRef.current;
-    if (!drag || !addSheetRef.current) return;
-    drag.dy = Math.max(0, e.clientY - drag.y);
-    addSheetRef.current.style.transform = `translateY(${drag.dy}px)`;
-  };
-  const onAddSheetDragEnd = () => {
-    const drag = dragRef.current;
-    dragRef.current = null;
-    const el = addSheetRef.current;
-    if (!drag || !el) return;
-    const speed = drag.dy / Math.max(1, performance.now() - drag.t);
-    if (drag.dy > 110 || (drag.dy > 40 && speed > 0.6)) {
-      el.style.transition = '';
-      closeAddSheet();
-    } else {
-      el.style.transition = 'transform 0.4s var(--spring)';
-      el.style.transform = '';
-    }
-  };
-
-  const onSheetDragStart = (e) => {
-    if (!isPhoneLayout() || e.button > 0 || e.target.closest('button')) return;
-    dragRef.current = { y: e.clientY, t: performance.now(), dy: 0 };
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    if (sheetRef.current) sheetRef.current.style.transition = 'none';
-  };
-  const onSheetDragMove = (e) => {
-    const drag = dragRef.current;
-    if (!drag || !sheetRef.current) return;
-    drag.dy = Math.max(0, e.clientY - drag.y);
-    sheetRef.current.style.transform = `translateY(${drag.dy}px)`;
-  };
-  const onSheetDragEnd = () => {
-    const drag = dragRef.current;
-    dragRef.current = null;
-    const el = sheetRef.current;
-    if (!drag || !el) return;
-    const speed = drag.dy / Math.max(1, performance.now() - drag.t);
-    if (drag.dy > 110 || (drag.dy > 40 && speed > 0.6)) {
-      el.style.transition = '';
-      closeSheet();
-    } else {
-      el.style.transition = 'transform 0.4s var(--spring)';
-      el.style.transform = '';
-    }
+    cancelAddSheetFocus();
+    addSheetMotion.close();
   };
 
   const nameVisibleRows = () => {
@@ -2642,24 +2716,22 @@ export default function App() {
     else run();
   };
 
+  const openLoanSheet = (debt, pay = false) => {
+    setPayEdit(null);
+    setRowEdit({ list: 'debts', id: debt.id, ...(pay ? { pay: true } : {}) });
+  };
+
+  const closeLoanSheet = () => {
+    setPayEdit(null);
+    setRowEdit(null);
+  };
+
   const settleDebt = (debt, paid, message, accountId = debt.accountId) => {
     if (!(paid > 0)) return;
     const payment = withAccount({ id: Date.now(), amount: paid, date: todayStr }, accountOf(accountId) ? accountId : null);
     const after = { ...debt, payments: [...(Array.isArray(debt.payments) ? debt.payments : []), payment] };
     setRowEdit(null);
     commitLoan({ before: debt, after, steps: [loanStep(debt, payment, payment.id + 1)], message });
-  };
-
-  const openDueLoan = (debtId) => {
-    if (loanFilter !== 'all' && !shownLoans.some(({ debt }) => debt.id === debtId)) {
-      setLoanFilter('all');
-    }
-    setPayEdit(null);
-    setRowEdit({ list: 'debts', id: debtId, pay: true });
-    requestAnimationFrame(() => {
-      const row = [...document.querySelectorAll(`[data-row="${debtId}"]`)].find((el) => el.offsetParent !== null);
-      row?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
-    });
   };
 
   const removeLoan = (debt) => {
@@ -2940,6 +3012,10 @@ export default function App() {
   };
 
   const startEditAccount = (acc) => {
+    if (acc.isCashRow) {
+      setRowEdit({ list: 'accounts', id: null });
+      return;
+    }
     setEditAccountType(acc.type);
     setEditAccountPreset(presetForAccount(acc.type, acc.name));
     setRowEdit({ list: 'accounts', id: acc.id });
@@ -3018,6 +3094,22 @@ export default function App() {
     setRowEdit(null);
     if (after.name === acc.name && after.type === acc.type && after.balance === acc.balance) return;
     replaceWithUndo('accounts', acc, after, `Saved ${name}.`);
+  };
+
+  const saveCash = (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const now = readBalance(form.elements.balance, { allowNegative: true });
+    if (now === null) return;
+    const opening = round2((Number(data.settings.cashBalance) || 0) + now - cashTotal);
+    if (!(Math.abs(opening) <= AMOUNT_MAX)) {
+      rejectField(form.elements.balance, `That's too much to track. The most is ${AMOUNT_MAX.toLocaleString('en-US')}.`);
+      return;
+    }
+    setRowEdit(null);
+    if (opening === round2(Number(data.settings.cashBalance) || 0)) return;
+    commitSettings({ cashBalance: opening });
+    say('Saved.');
   };
 
   const removeAccount = (acc) => {
@@ -3245,11 +3337,23 @@ export default function App() {
     );
   };
 
+  const goalNet = (list) =>
+    round2(list.reduce((sum, c) => sum + (c.type === 'withdraw' ? -(Number(c.amount) || 0) : Number(c.amount) || 0), 0));
+
   const saveContribution = (e, goal, contribution) => {
     e.preventDefault();
     const fields = readContributionForm(e.target);
     if (!fields) return;
     const after = withAccount({ ...contribution, amount: fields.amount, date: fields.date }, fields.accountId);
+    if (goalNet(goal.contributions.map((c) => (c.id === contribution.id ? after : c))) < 0) {
+      rejectField(
+        e.target.elements.amount,
+        contribution.type === 'withdraw'
+          ? 'That would withdraw more than you have set aside.'
+          : `Withdrawals for ${goal.name} exceed that amount.`
+      );
+      return;
+    }
     setContributionEditId(null);
     changeContributions(goal.id, (list) => list.map((c) => (c.id === contribution.id ? after : c)));
     setUndo({
@@ -3262,6 +3366,10 @@ export default function App() {
   };
 
   const removeContribution = (goal, contribution) => {
+    if (contribution.type !== 'withdraw' && goalNet(goal.contributions.filter((c) => c.id !== contribution.id)) < 0) {
+      say(`Remove withdrawals from ${goal.name} first.`, true);
+      return;
+    }
     const index = goal.contributions.findIndex((c) => c.id === contribution.id);
     setContributionEditId(null);
     changeContributions(goal.id, (list) => list.filter((c) => c.id !== contribution.id));
@@ -3358,9 +3466,11 @@ export default function App() {
       const next = { ...cur, ...patch };
       const oldDaily = Number(cur.dailyBudget) || 0;
       const newDaily = Number(next.dailyBudget) || 0;
+      const oldDays = dailyDaysOf(cur);
+      const newDays = dailyDaysOf(next);
       const rateChanged =
         newDaily !== oldDaily ||
-        (next.skipWeekends === true) !== (cur.skipWeekends === true) ||
+        !sameDays(oldDays, newDays) ||
         (next.resetCarryMonthly === true) !== (cur.resetCarryMonthly === true) ||
         (next.resetCarryMonthly === true && clampStartDay(next.monthStartDay) !== clampStartDay(cur.monthStartDay));
       if (rateChanged) {
@@ -3415,7 +3525,6 @@ export default function App() {
       currency,
       monthlyBudget: monthly,
       dailyBudget: daily,
-      skipWeekends: fd.get('budgetDays') === 'weekdays',
       alertThreshold: Math.min(100, Math.max(50, Number(fd.get('alertThreshold')) || 80)),
       monthStartDay: clampStartDay(fd.get('monthStartDay')),
       resetCarryMonthly: fd.get('carryMonths') === 'fresh',
@@ -3431,7 +3540,6 @@ export default function App() {
       currency: cur.currency || '$',
       monthlyBudget: Number(cur.monthlyBudget) || 0,
       dailyBudget: Number(cur.dailyBudget) || 0,
-      skipWeekends: cur.skipWeekends === true,
       alertThreshold: Number(cur.alertThreshold) || 80,
       monthStartDay: clampStartDay(cur.monthStartDay),
       resetCarryMonthly: cur.resetCarryMonthly === true,
@@ -3451,6 +3559,30 @@ export default function App() {
   };
   const onSettingsChange = (e) => {
     if (e.target.matches('select, input[type="radio"], input[type="checkbox"]')) {
+      if (e.target.name === 'budgetDayPreset') {
+        const mode = e.target.value;
+        setDailyDaysMode(mode);
+        if (mode !== 'custom') {
+          const nextDays = mode === 'every' ? [...ALL_DAYS] : [...WEEKDAYS];
+          setDailyDaysDraft(nextDays);
+          commitSettings({ dailyDays: nextDays });
+        }
+        return;
+      }
+      if (e.target.name === 'budgetDay') {
+        const day = Number(e.target.value);
+        const picked = e.target.checked
+          ? [...dailyDaysDraft, day]
+          : dailyDaysDraft.filter((d) => d !== day);
+        if (picked.length === 0) {
+          e.target.checked = true;
+          return;
+        }
+        const nextDays = [...new Set(picked)].sort((a, b) => a - b);
+        setDailyDaysDraft(nextDays);
+        commitSettings({ dailyDays: nextDays });
+        return;
+      }
       if ((e.target.name === 'todayCash' || e.target.name === 'todayAccountIds') && !e.target.checked) {
         const boxes = e.currentTarget.querySelectorAll('input[name="todayCash"], input[name="todayAccountIds"]');
         if (![...boxes].some((b) => b.checked)) {
@@ -3530,11 +3662,7 @@ export default function App() {
   };
 
   const saveUnreadable = () => {
-    let raw = null;
-    try {
-      raw = localStorage.getItem(UNREADABLE_KEY);
-    } catch {
-    }
+    const raw = readMigratedStorage(localStorage, UNREADABLE_KEY, LEGACY_UNREADABLE_KEY);
     if (!raw) return say('That copy is gone.', true);
     download(raw, 'application/json', `pera-unreadable-${todayStr}.json`);
   };
@@ -3707,13 +3835,26 @@ export default function App() {
         accounts,
         defaultCategory: categories[0].name
       });
-      const count = parsed.expenses.length + parsed.income.length + parsed.transfers.length;
-      if (parsed.error === 'missing-columns' || count === 0) {
+      const current = dataRef.current;
+      const seenExp = new Set(current.expenses.map((x) => x.id));
+      const seenInc = new Set(current.income.map((x) => x.id));
+      const seenTr = new Set(current.transfers.map((x) => x.id));
+      const newExpenses = parsed.expenses.filter((x) => !seenExp.has(x.id));
+      const newIncome = parsed.income.filter((x) => !seenInc.has(x.id));
+      const newTransfers = parsed.transfers.filter((x) => !seenTr.has(x.id));
+      const count = newExpenses.length + newIncome.length + newTransfers.length;
+      const parsedCount = parsed.expenses.length + parsed.income.length + parsed.transfers.length;
+      const dupCount = parsedCount - count;
+      if (parsed.error === 'missing-columns' || (count === 0 && dupCount === 0)) {
         say("Couldn't find any entries in that CSV. Include an Amount column.", true);
         return;
       }
-      const before = data;
+      if (count === 0 && dupCount > 0) {
+        say('All entries in that CSV are already in your data.');
+        return;
+      }
       const apply = () => {
+        const before = dataRef.current;
         setData((d) => {
           let next = d;
           const existingCats = new Set(next.categories.map((c) => c.name));
@@ -3728,23 +3869,26 @@ export default function App() {
             });
           });
           if (addedCats.length > 0) next = { ...next, categories: [...next.categories, ...addedCats] };
-          for (const exp of parsed.expenses) {
+          for (const exp of newExpenses) {
             next = applyEntryChange(next, 'expense', null, exp, todayStr);
           }
-          for (const inc of parsed.income) {
+          for (const inc of newIncome) {
             next = applyEntryChange(next, 'income', null, inc, todayStr);
           }
-          if (parsed.transfers.length > 0) {
+          if (newTransfers.length > 0) {
             const seenT = new Set(next.transfers.map((t) => t.id));
-            const newTransfers = parsed.transfers.filter((t) => !seenT.has(t.id));
-            if (newTransfers.length > 0) next = { ...next, transfers: [...newTransfers, ...next.transfers] };
+            const uniqueTransfers = newTransfers.filter((t) => !seenT.has(t.id));
+            if (uniqueTransfers.length > 0) next = { ...next, transfers: [...uniqueTransfers, ...next.transfers] };
           }
           return next;
         });
         setStampKey((k) => k + 1);
-        const leftOut = parsed.dropped > 0 ? ` ${parsed.dropped} skipped.` : '';
+        const notes = [];
+        if (dupCount > 0) notes.push(`${dupCount} already present`);
+        if (parsed.dropped > 0) notes.push(`${parsed.dropped} skipped`);
+        const suffix = notes.length ? ` (${notes.join(', ')})` : '';
         setUndo({
-          message: `Imported ${count} ${count === 1 ? 'entry' : 'entries'} from CSV.${leftOut}`,
+          message: `Imported ${count} ${count === 1 ? 'entry' : 'entries'} from CSV${suffix}.`,
           restore: () => {
             setData((d) => ({ ...before, prefs: d.prefs }));
             setStampKey((k) => k + 1);
@@ -3752,9 +3896,13 @@ export default function App() {
           }
         });
       };
+      const bodyParts = ['They will be added to your current data.'];
+      if (dupCount > 0) bodyParts.push(`${dupCount} already present will be skipped.`);
+      if (parsed.dropped > 0) bodyParts.push(`${parsed.dropped} rows could not be read and will be skipped.`);
+      bodyParts.push('You can undo this straight after.');
       setAsk({
         title: `Import ${count} ${count === 1 ? 'entry' : 'entries'} from CSV?`,
-        body: `They will be added to your current data.${parsed.dropped > 0 ? ` ${parsed.dropped} rows could not be read and will be skipped.` : ''} You can undo this straight after.`,
+        body: bodyParts.join(' '),
         confirmLabel: 'Import',
         cancelLabel: 'Cancel',
         danger: false,
@@ -3772,6 +3920,8 @@ export default function App() {
         try {
           localStorage.removeItem(STORAGE_KEY);
           localStorage.removeItem(UNREADABLE_KEY);
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
+          localStorage.removeItem(LEGACY_UNREADABLE_KEY);
         } catch {
         }
         setData(makeDefaultState());
@@ -3783,20 +3933,20 @@ export default function App() {
     });
 
   const noBudget = !hasDaily && monthlyBudget <= 0;
-  const fallbackIncome = incomeMonthly - spentMonthlyExpenses + movedMonthly;
-  const showWell = hasDaily || (noBudget && incomeMonthly > 0);
-  const wellAvailable = hasDaily ? availableToday : fallbackIncome;
+  const showWell = hasDaily || (noBudget && (todayBalance !== 0 || incomeMonthly > 0));
+  const wellAvailable = hasDaily ? availableToday : todayBalance;
   const isNeg = wellAvailable < 0;
   const formattedTodayAbs = formatNumber(Math.abs(wellAvailable), sym);
   const wellPool = availableToday + spentToday;
+  const balancePool = todayBalance + spentMonthlyExpenses;
   const summaryLabel = hasDaily
     ? [
-        `${weekendOff ? 'Weekend' : 'Daily'} ${fmt(dailyToday)}`,
+        `${dayOff ? 'Off day' : 'Daily'} ${fmt(dailyToday)}`,
         `${rolloverCarryover < 0 ? 'minus' : 'plus'} carried ${fmt(Math.abs(rolloverCarryover))}`,
         ...(earnedToday > 0 ? [`plus income ${fmt(earnedToday)}`] : []),
         `minus spent ${fmt(spentToday)}`
       ].join(', ')
-    : `Income ${fmt(incomeMonthly)}`;
+    : `Balance ${fmt(todayBalance)}`;
   const monthlyLevel =
     monthlyBudget > 0
       ? monthAvailable > 0
@@ -3810,8 +3960,8 @@ export default function App() {
         ? availableToday > 0 && wellPool > 0
           ? Math.min(1, availableToday / wellPool).toFixed(4)
           : 0
-        : incomeMonthly > 0
-          ? Math.min(1, Math.max(0, fallbackIncome / incomeMonthly)).toFixed(4)
+        : todayBalance > 0 && balancePool > 0
+          ? Math.min(1, Math.max(0, todayBalance / balancePool)).toFixed(4)
           : 0
     : 0;
   const stampDigitsClass =
@@ -3907,6 +4057,7 @@ export default function App() {
   const isSettings = view === 'settings';
   const earlierOpen = data.prefs.earlierOpen ?? false;
   const budgetMoreOpen = data.prefs.budgetMoreOpen ?? wide;
+  const categoriesOpen = data.prefs.categoriesOpen ?? false;
   const historyToolsOpen = data.prefs.historyToolsOpen ?? false;
   const historyToolsOn = historyCat !== '' || historyAcc !== '' || historyPeriod !== 'all' || historySort !== 'date';
   const setPref = (key, value) => setData((d) => ({ ...d, prefs: { ...d.prefs, [key]: value } }));
@@ -3933,10 +4084,12 @@ export default function App() {
   const fab = fabTarget ? (
     fabTarget[0] === 'add-accounts' ? (
       <>
-        {fabOpen && (
+        {(fabOpen || fabLeaving) && (
           <>
-            <button type="button" className="fab-scrim" aria-label="Close add menu" onClick={() => setFabOpen(false)} />
-            <div className="fab-actions">
+            {fabOpen && (
+              <button type="button" className="fab-scrim" aria-label="Close add menu" onClick={() => setFabOpen(false)} />
+            )}
+            <div className={`fab-actions ${fabOpen ? '' : 'is-leaving'}`} inert={fabOpen ? undefined : ''}>
             <button
               type="button"
               className="fab-action"
@@ -4008,19 +4161,29 @@ export default function App() {
 
   const dueLabel = (ds) => (ds.slice(0, 4) === todayStr.slice(0, 4) ? shortDay(ds) : `${shortDay(ds)} ${ds.slice(0, 4)}`);
 
-  const loanPanel = (debt, sum, idPrefix = 'loan') => {
+  const editingLoanMeta = editingLoan
+    ? [
+        accountLabel(editingLoan.accountId),
+        editingLoan.date ? `since ${dueLabel(editingLoan.date)}` : '',
+        editingLoan.note
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+
+  const loanPanel = (debt, sum) => {
     const left = sum.remaining;
     const payments = Array.isArray(debt.payments) ? debt.payments : [];
     const iOwe = debt.type === 'i_owe';
     const plan = debt.installment || null;
     const paidUp = sum.status === 'paid';
-    const panelId = `${idPrefix}-${debt.id}`;
     const schedAll = !!loanMore[`${debt.id}:sched`];
     const payAll = !!loanMore[`${debt.id}:pay`];
+    const payOpen = !!loanMore[`${debt.id}:paylist`];
     const editOpen = !!loanMore[`${debt.id}:edit`];
     const firstOpen = sum.schedule.findIndex((r) => r.status !== 'paid');
-    const schedStart = firstOpen === -1 ? Math.max(0, sum.schedule.length - 4) : Math.max(0, firstOpen - 1);
-    const schedRows = schedAll || sum.schedule.length <= 4 ? sum.schedule : sum.schedule.slice(schedStart, schedStart + 4);
+    const schedStart = firstOpen === -1 ? Math.max(0, sum.schedule.length - 3) : firstOpen;
+    const schedRows = schedAll || sum.schedule.length <= 3 ? sum.schedule : sum.schedule.slice(schedStart, schedStart + 3);
     const payRows = payAll || payments.length <= 3 ? payments : payments.slice(-3);
     const rowNote = (r) =>
       r.status === 'paid'
@@ -4032,42 +4195,45 @@ export default function App() {
             .filter(Boolean)
             .join(' · ');
     return (
-      <div className="loan-panel" id={panelId}>
+      <>
         {!paidUp && (
-          <form key={`${left}-${rowEdit?.pay ? 'pay' : 'open'}`} className="row-edit pay-form" onSubmit={(e) => recordPayment(e, debt)}>
-            <label className="field grow">
-              <span>{iOwe ? (plan ? 'You paid' : 'You paid back') : `${debt.person} paid back`}</span>
-              <input name="paid" type="text" inputMode="decimal" defaultValue={plan ? sum.nextAmount : undefined} placeholder={zeroDecimal ? '0' : '0.00'} autoComplete="off" required autoFocus={!!rowEdit?.pay} onInput={numericLock} />
-            </label>
-            <label className="field date">
-              <span>On</span>
-              <input name="date" type="date" defaultValue={todayStr} max={todayStr} />
-            </label>
-            <label className="field grow">
-              <span>Note</span>
-              <input name="note" type="text" placeholder="Optional" autoComplete="off" maxLength={NOTE_MAX} />
-            </label>
-            {accountField(accountOf(debt.accountId)?.id, iOwe ? 'Paid from' : 'Paid into')}
-            <div className="row-edit-actions">
-              <button type="submit" className="btn ink">Record payment</button>
-              {plan && (
-                <button
-                  type="button"
-                  className="btn outline"
-                  onClick={(e) => {
-                    const selected = hasAccounts ? readAccountId(e.currentTarget.form?.elements.accountId) : debt.accountId;
-                    settleDebt(debt, left, `Paid off ${debt.person}, ${fmt(left)}.`, selected);
-                  }}
-                >
-                  Pay off {fmt(left)}
-                </button>
-              )}
-            </div>
-          </form>
+          <section className="loan-section">
+            <h3 className="loan-sub">Record payment</h3>
+            <form key={`${left}-${rowEdit?.pay ? 'pay' : 'open'}`} className="row-edit pay-form" onSubmit={(e) => recordPayment(e, debt)}>
+              <label className="field grow">
+                <span>{iOwe ? (plan ? 'You paid' : 'You paid back') : `${debt.person} paid back`}</span>
+                <input name="paid" type="text" inputMode="decimal" defaultValue={plan ? sum.nextAmount : undefined} placeholder={zeroDecimal ? '0' : '0.00'} autoComplete="off" required autoFocus={!!rowEdit?.pay} onInput={numericLock} />
+              </label>
+              <label className="field date">
+                <span>On</span>
+                <input name="date" type="date" defaultValue={todayStr} max={todayStr} />
+              </label>
+              <label className="field grow">
+                <span>Note</span>
+                <input name="note" type="text" placeholder="Optional" autoComplete="off" maxLength={NOTE_MAX} />
+              </label>
+              {accountField(accountOf(debt.accountId)?.id, iOwe ? 'Paid from' : 'Paid into')}
+              <div className="row-edit-actions">
+                <button type="submit" className="btn ink">Record payment</button>
+                {plan && (
+                  <button
+                    type="button"
+                    className="btn outline"
+                    onClick={(e) => {
+                      const selected = hasAccounts ? readAccountId(e.currentTarget.form?.elements.accountId) : debt.accountId;
+                      settleDebt(debt, left, `Paid off ${debt.person}, ${fmt(left)}.`, selected);
+                    }}
+                  >
+                    Pay off {fmt(left)}
+                  </button>
+                )}
+              </div>
+            </form>
+          </section>
         )}
         {sum.schedule.length > 0 && (
-          <>
-            <h2 className="loan-sub">Schedule</h2>
+          <section className="loan-section">
+            <h3 className="loan-sub">Schedule</h3>
             <ul className="pay-list" aria-label="Installment schedule">
               {schedRows.map((r) => (
                 <li key={r.n} className={r.status === 'paid' ? 'is-done' : r.due && r.due < todayStr ? 'is-late' : ''}>
@@ -4077,105 +4243,110 @@ export default function App() {
                 </li>
               ))}
             </ul>
-            {sum.schedule.length > 4 && (
+            {sum.schedule.length > 3 && (
               <button type="button" className="text-btn more-link" onClick={() => toggleMore(`${debt.id}:sched`)}>
                 {schedAll ? 'Show fewer' : `Show all ${sum.schedule.length}`}
               </button>
             )}
-          </>
+          </section>
         )}
         {payments.length > 0 && (
-          <>
-            <h2 className="loan-sub">Payments</h2>
-            <ul className="pay-list" aria-label="Payments so far">
-              {payRows.map((p) =>
-                payEdit === p.id ? (
-                  <li key={p.id}>
-                    <form className="row-edit pay-form" onSubmit={(e) => savePayment(e, debt, p)}>
-                      <label className="field grow">
-                        <span>Paid</span>
-                        <input name="paid" type="text" inputMode="decimal" defaultValue={p.amount} autoComplete="off" required autoFocus onInput={numericLock} />
-                      </label>
-                      <label className="field date">
-                        <span>On</span>
-                        <input name="date" type="date" defaultValue={p.date || todayStr} max={todayStr} />
-                      </label>
-                      <label className="field grow">
-                        <span>Note</span>
-                        <input name="note" type="text" defaultValue={p.note || ''} placeholder="Optional" autoComplete="off" maxLength={NOTE_MAX} />
-                      </label>
-                      {accountField(accountOf(p.accountId)?.id, iOwe ? 'Paid from' : 'Paid into')}
-                      <div className="row-edit-actions">
-                        <button type="submit" className="btn outline">Save</button>
-                        <button type="button" className="btn danger" onClick={() => removePayment(debt, p)}>
-                          Remove
-                        </button>
-                        <button type="button" className="btn outline" onClick={() => setPayEdit(null)}>
-                          Cancel
-                        </button>
-                      </div>
-                    </form>
-                  </li>
-                ) : (
-                  <li key={p.id}>
-                    <span>{p.date ? dueLabel(p.date) : 'Paid'}</span>
-                    <span className="pay-note">{[p.note, accountOf(p.accountId)?.name].filter(Boolean).join(' · ')}</span>
-                    <span className="num">{fmt(p.amount)}</span>
-                    <button type="button" className="pay-act" onClick={() => setPayEdit(p.id)} aria-label={`Edit the ${fmt(p.amount)} payment`}>
-                      Edit
-                    </button>
-                  </li>
-                )
+          <section className="loan-section loan-section-fold">
+            <Fold
+              id={`loan-pay-${debt.id}`}
+              label={`Payments (${payments.length})`}
+              className="loan-fold"
+              open={payOpen}
+              onToggle={() => toggleMore(`${debt.id}:paylist`)}
+            />
+            <div className="fold-body loan-pay-body" id={`loan-pay-${debt.id}`} hidden={!payOpen}>
+              <ul className="pay-list" aria-label="Payments so far">
+                {payRows.map((p) =>
+                  payEdit === p.id ? (
+                    <li key={p.id}>
+                      <form className="row-edit pay-form" onSubmit={(e) => savePayment(e, debt, p)}>
+                        <label className="field grow">
+                          <span>Paid</span>
+                          <input name="paid" type="text" inputMode="decimal" defaultValue={p.amount} autoComplete="off" required autoFocus onInput={numericLock} />
+                        </label>
+                        <label className="field date">
+                          <span>On</span>
+                          <input name="date" type="date" defaultValue={p.date || todayStr} max={todayStr} />
+                        </label>
+                        <label className="field grow">
+                          <span>Note</span>
+                          <input name="note" type="text" defaultValue={p.note || ''} placeholder="Optional" autoComplete="off" maxLength={NOTE_MAX} />
+                        </label>
+                        {accountField(accountOf(p.accountId)?.id, iOwe ? 'Paid from' : 'Paid into')}
+                        <div className="row-edit-actions">
+                          <button type="submit" className="btn outline">Save</button>
+                          <button type="button" className="btn danger" onClick={() => removePayment(debt, p)}>
+                            Remove
+                          </button>
+                          <button type="button" className="btn outline" onClick={() => setPayEdit(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    </li>
+                  ) : (
+                    <li key={p.id}>
+                      <span>{p.date ? dueLabel(p.date) : 'Paid'}</span>
+                      <span className="pay-note">{[p.note, accountOf(p.accountId)?.name].filter(Boolean).join(' · ')}</span>
+                      <span className="num">{fmt(p.amount)}</span>
+                      <button type="button" className="pay-act" onClick={() => setPayEdit(p.id)} aria-label={`Edit the ${fmt(p.amount)} payment`}>
+                        Edit
+                      </button>
+                    </li>
+                  )
+                )}
+              </ul>
+              {payments.length > 3 && (
+                <button type="button" className="text-btn more-link" onClick={() => toggleMore(`${debt.id}:pay`)}>
+                  {payAll ? 'Show fewer' : `Show all ${payments.length}`}
+                </button>
               )}
-            </ul>
-            {payments.length > 3 && (
-              <button type="button" className="text-btn more-link" onClick={() => toggleMore(`${debt.id}:pay`)}>
-                {payAll ? 'Show fewer' : `Show all ${payments.length}`}
-              </button>
-            )}
-          </>
-        )}
-        <Fold
-          id={`loan-edit-${debt.id}`}
-          label="Edit loan details"
-          className="loan-fold"
-          open={editOpen}
-          onToggle={() => toggleMore(`${debt.id}:edit`)}
-        />
-        <div className="fold-body" id={`loan-edit-${debt.id}`} hidden={!editOpen}>
-          <form className="row-edit" onSubmit={(e) => saveDebt(e, debt)}>
-            <label className="field grow">
-              <span>{iOwe ? 'Who or what' : 'Who'}</span>
-              <input name="person" type="text" defaultValue={debt.person} maxLength={NAME_MAX} required onInput={clearValidity} />
-            </label>
-            <label className="field amount">
-              <span>Total</span>
-              <input name="amount" type="text" inputMode="decimal" defaultValue={debt.amount} autoComplete="off" required onInput={numericLock} />
-            </label>
-            <label className="field grow">
-              <span>What for</span>
-              <input name="note" type="text" defaultValue={debt.note || ''} placeholder="Optional" autoComplete="off" maxLength={NOTE_MAX} />
-            </label>
-            <label className="field date">
-              <span>Since</span>
-              <input name="date" type="date" defaultValue={debt.date || ''} max={todayStr} />
-            </label>
-            <PlanFields plan={plan} todayStr={todayStr} optional />
-            {accountField(accountOf(debt.accountId)?.id, iOwe ? 'Paid from' : 'Paid into')}
-            <div className="row-edit-actions">
-              <button type="submit" className="btn outline">Save</button>
-              <button type="button" className="btn danger" onClick={() => removeLoan(debt)}>
-                Delete loan
-              </button>
             </div>
-          </form>
-        </div>
-        <div className="row-edit-actions loan-close">
-          <button type="button" className="btn outline" onClick={() => setRowEdit(null)}>
-            Close
-          </button>
-        </div>
-      </div>
+          </section>
+        )}
+        <section className="loan-section loan-section-fold">
+          <Fold
+            id={`loan-edit-${debt.id}`}
+            label="Edit loan details"
+            className="loan-fold"
+            open={editOpen}
+            onToggle={() => toggleMore(`${debt.id}:edit`)}
+          />
+          <div className="fold-body loan-edit-body" id={`loan-edit-${debt.id}`} hidden={!editOpen}>
+            <form className="row-edit" onSubmit={(e) => saveDebt(e, debt)}>
+              <label className="field grow">
+                <span>{iOwe ? 'Who or what' : 'Who'}</span>
+                <input name="person" type="text" defaultValue={debt.person} maxLength={NAME_MAX} required onInput={clearValidity} />
+              </label>
+              <label className="field amount">
+                <span>Total</span>
+                <input name="amount" type="text" inputMode="decimal" defaultValue={debt.amount} autoComplete="off" required onInput={numericLock} />
+              </label>
+              <label className="field grow">
+                <span>What for</span>
+                <input name="note" type="text" defaultValue={debt.note || ''} placeholder="Optional" autoComplete="off" maxLength={NOTE_MAX} />
+              </label>
+              <label className="field date">
+                <span>Since</span>
+                <input name="date" type="date" defaultValue={debt.date || ''} max={todayStr} />
+              </label>
+              <PlanFields plan={plan} todayStr={todayStr} optional />
+              {accountField(accountOf(debt.accountId)?.id, iOwe ? 'Paid from' : 'Paid into')}
+              <div className="row-edit-actions">
+                <button type="submit" className="btn outline">Save</button>
+                <button type="button" className="btn danger" onClick={() => removeLoan(debt)}>
+                  Delete loan
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </>
     );
   };
 
@@ -4334,7 +4505,7 @@ export default function App() {
                         <p className="sr-only">{summaryLabel}.</p>
                         <dl className="math today-math" aria-hidden="true">
                           <div>
-                            <dt>{weekendOff ? 'Weekend' : 'Daily'}</dt>
+                            <dt>{dayOff ? 'Off day' : 'Daily'}</dt>
                             <dd><Money value={dailyToday} sym={sym} /></dd>
                           </div>
                           <div>
@@ -4358,8 +4529,8 @@ export default function App() {
                         <p className="sr-only">{summaryLabel}.</p>
                         <dl className="math today-math single" aria-hidden="true">
                           <div>
-                            <dt>Income</dt>
-                            <dd><Money value={incomeMonthly} sym={sym} /></dd>
+                            <dt>Balance</dt>
+                            <dd><Money value={todayBalance} sym={sym} /></dd>
                           </div>
                         </dl>
                       </>
@@ -4431,38 +4602,24 @@ export default function App() {
                     )}
                   </div>
                   <div className={`month ${monthState}`}>
-                    <div className="month-line">
+                    <a className="month-line month-link" href="#/categories" aria-label={`${periodName} spending breakdown`}>
                       <span className="month-name">
-                        {periodName}{monthlyBudget > 0 ? ' budget' : ' spending'}
+                        {monthlyBudget > 0 ? periodName : `${periodName} spending`}
                       </span>
                       <span className="month-pct">
                         {monthlyBudget > 0 ? (
-                          <><b>{percentMonthlyUsed.toFixed(0)}%</b> used</>
+                          <><b>{percentMonthlyUsed.toFixed(0)}%</b><span className="sr-only"> used</span></>
                         ) : (
                           <><b>{fmt(totalMonthlyCommitted)}</b> spent</>
                         )}
                       </span>
-                    </div>
-                    {monthlyBudget > 0 && (
-                      <div className="month-bar" aria-hidden="true">
-                        <i style={{ '--pct': Math.min(100, Math.max(0, percentMonthlyUsed)) / 100 }} />
-                        <b style={{ left: `${alertThresh}%` }} />
-                      </div>
-                    )}
-                    {monthlyBudget > 0 && (
-                      <p className="month-sub">
-                        <span className="month-figure">
-                          <span className="num">{fmt(totalMonthlyCommitted)}</span> of{' '}
-                          <span className="num">{fmt(monthAvailable)}</span>
-                        </span>
-                        <span className="month-figure">
+                      {monthlyBudget > 0 && (
+                        <span className="month-left">
                           <span className="num">{fmt(Math.abs(remainingMonthly))}</span> {remainingMonthly < 0 ? 'over' : 'left'}
                         </span>
-                        {remainingMonthly >= 0 && perDayLeft > 0 && daysLeftInPeriod > 1 && (
-                          <span className="month-figure"><span className="num">{fmt(perDayLeft)}</span> a day</span>
-                        )}
-                      </p>
-                    )}
+                      )}
+                      <ChevronRight size={16} strokeWidth={2.25} aria-hidden="true" />
+                    </a>
                   </div>
                 </section>
               </div>
@@ -4578,7 +4735,6 @@ export default function App() {
                             <col className="ht-col-in" />
                             <col className="ht-col-out" />
                             <col className="ht-col-net" />
-                            <col className="ht-col-count" />
                           </colgroup>
                           <thead>
                             <tr>
@@ -4586,20 +4742,18 @@ export default function App() {
                               <th scope="col" className="ht-num">In ({sym})</th>
                               <th scope="col" className="ht-num">Out ({sym})</th>
                               <th scope="col" className="ht-num">Net ({sym})</th>
-                              <th scope="col" className="ht-num">Entries</th>
                             </tr>
                           </thead>
                           {tableWindow.padTop > 0 && (
                             <tbody className="vpad" aria-hidden="true">
                               <tr>
-                                <td colSpan={5} style={{ height: tableWindow.padTop }} />
+                                <td colSpan={4} style={{ height: tableWindow.padTop }} />
                               </tr>
                             </tbody>
                           )}
                           {historyDays.slice(tableWindow.start, tableWindow.end).map((day, j) => {
                             const i = tableWindow.start + j;
                             const open = dayOpen(day.date);
-                            const n = day.entries.length;
                             const net = round2(day.earned - day.spent);
                             const panelId = `history-table-day-${day.date}`;
                             return (
@@ -4633,12 +4787,11 @@ export default function App() {
                                       ? formatNumber(0, sym)
                                       : `${net > 0 ? '+' : '−'}${formatNumber(net, sym)}`}
                                   </td>
-                                  <td className="ht-num ht-count">{n}</td>
                                 </tr>
                                 {open &&
                                   day.entries.map((exp) => (
                                     <tr className="ht-entry-row" key={exp.id}>
-                                      <td colSpan={5}>
+                                      <td colSpan={4}>
                                         <ul className="day-rows">{renderHistoryEntry(exp)}</ul>
                                       </td>
                                     </tr>
@@ -4649,7 +4802,7 @@ export default function App() {
                           {tableWindow.padBottom > 0 && (
                             <tbody className="vpad" aria-hidden="true">
                               <tr>
-                                <td colSpan={5} style={{ height: tableWindow.padBottom }} />
+                                <td colSpan={4} style={{ height: tableWindow.padBottom }} />
                               </tr>
                             </tbody>
                           )}
@@ -4845,7 +4998,7 @@ export default function App() {
                   </div>
                 </div>
               )}
-              {data.expenses.length > 0 && (
+              {data.expenses.length > 0 && trend.filter((t) => t.total > 0).length >= 2 && (
                 <div className="trend" ref={trendNearRef}>
                   <h2>Last {TREND_PERIODS} months</h2>
                   {trendNear && (
@@ -4911,8 +5064,8 @@ export default function App() {
                       </span>
                       <div className="subs-toggle" role="group" aria-label="Show subscription total by">
                         {[
-                          ['mo', '/mo', 'Monthly'],
-                          ['yr', '/yr', 'Yearly']
+                          ['mo', 'Monthly', 'Monthly'],
+                          ['yr', 'Yearly', 'Yearly']
                         ].map(([mode, shortLabel, label]) => (
                           <button
                             key={mode}
@@ -4928,35 +5081,19 @@ export default function App() {
                     </div>
                   )}
                 </div>
-                {upcomingBills.length > 0 && (
-                  <section className="subs-upcoming" aria-label="Upcoming bills in the next 30 days">
-                    <div className="subs-upcoming-head">
-                      <h2>Upcoming bills</h2>
-                      <span>
-                        Next 30 days · <strong>{fmt(upcomingTotal)}</strong>
-                      </span>
-                    </div>
-                    <ol className="subs-upcoming-strip">
-                      {upcomingBills.map(({ sub, date, days }) => (
-                        <li key={`${sub.id}:${date}`} className={days <= 3 ? 'is-soon' : ''}>
-                          <span className="ub-date">{shortDay(date)}</span>
-                          <span className="ub-name">{sub.name}</span>
-                          <span className="ub-amount">{fmt(sub.cost)}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  </section>
-                )}
                 {data.subscriptions.length > 0 && (
                   <ul className="card-list">
                     {data.subscriptions.map((sub) => {
                       const editingThis = rowEdit?.list === 'subscriptions' && rowEdit.id === sub.id;
+                      const next = nextBillDate(sub, todayStr);
                       const meta = [
                         sub.paused
                           ? 'Paused'
-                          : sub.billingDay
-                            ? `Bills on the ${ordinal(sub.billingDay)}`
-                            : '',
+                          : next
+                            ? `Next ${shortDay(next)}`
+                            : sub.billingDay
+                              ? `Bills on the ${ordinal(sub.billingDay)}`
+                              : '',
                         accountLabel(sub.accountId)
                       ]
                         .filter(Boolean)
@@ -5050,21 +5187,20 @@ export default function App() {
                   <div className="subs-total">
                     <span className="subs-total-figure" aria-live="polite">
                       {fmt(subTotalMode === 'mo' ? subsMonthly : subsAnnual)}
-                      <small>/{subTotalMode === 'mo' ? 'mo' : 'yr'}</small>
+                      <small>/{subTotalMode === 'mo' ? 'month' : 'year'}</small>
                     </span>
                     <div className="subs-toggle" role="group" aria-label="Show subscription total by">
                       {[
-                        ['mo', `${fmt(subsMonthly)}/mo`, 'Monthly'],
-                        ['yr', `${fmt(subsAnnual)}/yr`, 'Yearly']
-                      ].map(([mode, amount, label]) => (
+                        ['mo', 'Monthly'],
+                        ['yr', 'Yearly']
+                      ].map(([mode, label]) => (
                         <button
                           key={mode}
                           type="button"
                           aria-pressed={subTotalMode === mode}
                           onClick={() => setSubTotalMode(mode)}
                         >
-                          {amount}
-                          <span className="sr-only"> {label}</span>
+                          {label}
                         </button>
                       ))}
                     </div>
@@ -5075,28 +5211,6 @@ export default function App() {
                   <p className="card-empty">No subscriptions yet. Add one to see renewal countdowns.</p>
                 ) : (
                   <>
-                    <section className="subs-upcoming" aria-label="Upcoming bills in the next 30 days">
-                      <div className="subs-upcoming-head">
-                        <h2>Upcoming bills</h2>
-                        <span>
-                          Next 30 days · <strong>{fmt(upcomingTotal)}</strong>
-                        </span>
-                      </div>
-                      {upcomingBills.length === 0 ? (
-                        <p className="subs-upcoming-empty">No renewals in the next 30 days.</p>
-                      ) : (
-                        <ol className="subs-upcoming-strip">
-                          {upcomingBills.map(({ sub, date, days }) => (
-                            <li key={`${sub.id}:${date}`} className={days <= 3 ? 'is-soon' : ''}>
-                              <span className="ub-date">{shortDay(date)}</span>
-                              <span className="ub-name">{sub.name}</span>
-                              <span className="ub-amount">{fmt(sub.cost)}</span>
-                            </li>
-                          ))}
-                        </ol>
-                      )}
-                    </section>
-
                     <div className="scroll-shell">
                     <div className="subs-table-wrap" ref={setSubsScrollEl} data-scroll-region>
                       <table className="subs-table">
@@ -5231,164 +5345,13 @@ export default function App() {
           )}
 
           {view === 'loans' && (
-            <>
-            <section className="card pad loans-mobile">
+            <section className="card pad loans-card">
               <div className="card-title-row">
                 <h1>Loans</h1>
                 {data.debts.length === 0 && <p className="card-empty">No loans yet.</p>}
               </div>
               {data.debts.length > 0 && (
-                <dl className="math loans-math">
-                  <div>
-                    <dt>You owe</dt>
-                    <dd className={owedTotal > 0 ? 'neg' : ''}><Money value={owedTotal} sym={sym} /></dd>
-                  </div>
-                  <div>
-                    <dt>Owed to you</dt>
-                    <dd className="pos"><Money value={owedToMeTotal} sym={sym} /></dd>
-                  </div>
-                </dl>
-              )}
-              {(upcomingDues.length > 0 || duesThisMonth > 0) && (
-                <div className="loans-mobile-due">
-                  <p className="due-total">
-                    <Money value={duesThisMonth} sym={sym} />
-                    <span>due this month</span>
-                  </p>
-                  {upcomingDues.length > 0 && (
-                    <ul className="due-list" aria-label="Next payments">
-                      {upcomingDues.slice(0, 3).map((d, i) => (
-                        <li key={`${d.id}-${d.due}-${i}`} className={d.due < todayStr ? 'is-overdue' : ''}>
-                          <button type="button" className="due-btn" onClick={() => openDueLoan(d.id)}>
-                            <span className="due-date">{shortDay(d.due)}</span>
-                            <span className="due-name">{d.name}</span>
-                            <span className="num due-amount">{fmt(d.amount)}</span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-              {data.debts.length > 1 && (
-                <fieldset className="radio-seg loan-filter">
-                  <legend className="sr-only">Show loans</legend>
-                  {[
-                    ['all', 'All'],
-                    ['active', 'Active'],
-                    ['overdue', 'Overdue'],
-                    ['paid', 'Paid']
-                  ].map(([value, label]) => (
-                    <label key={value}>
-                      <input type="radio" name="loanFilter" value={value} checked={loanFilter === value} onChange={() => runRowTransition(() => setLoanFilter(value))} />
-                      <span>
-                        {label}
-                        <small className="num">{loanCounts[value]}</small>
-                      </span>
-                    </label>
-                  ))}
-                </fieldset>
-              )}
-              {data.debts.length === 0 ? (
-                null
-              ) : shownLoans.length === 0 ? (
-                <p className="card-empty">No {loanFilter} loans.</p>
-              ) : (
-                <ul className="card-list">
-                  {shownLoans.map(({ debt, sum }) => {
-                    const editingThis = rowEdit?.list === 'debts' && rowEdit.id === debt.id;
-                    const left = sum.remaining;
-                    const iOwe = debt.type === 'i_owe';
-                    const plan = debt.installment || null;
-                    const paidUp = sum.status === 'paid';
-                    const panelId = `loan-m-${debt.id}`;
-                    const rowsPaid = sum.schedule.filter((r) => r.status === 'paid').length;
-                    return (
-                      <li key={debt.id} data-row={debt.id} className={`loan-row ${paidUp ? 'is-paid' : ''}`}>
-                        <button
-                          type="button"
-                          className="row-open"
-                          aria-expanded={editingThis}
-                          aria-controls={panelId}
-                          onClick={() => {
-                            setPayEdit(null);
-                            setRowEdit(editingThis ? null : { list: 'debts', id: debt.id });
-                          }}
-                        >
-                          <span className="grow">
-                            <span className="loan-who">{debt.person}</span>
-                            <small className={iOwe ? 'neg' : 'pos'}>
-                              {[iOwe ? 'You owe' : 'Owed to you', debt.date && dueLabel(debt.date), accountLabel(debt.accountId), debt.note]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </small>
-                          </span>
-                          <span className="num loan-amt">
-                            {fmt(left)}
-                            <small className="muted">{paidUp ? 'left' : `of ${fmt(debt.amount)}`}</small>
-                          </span>
-                        </button>
-                        {!paidUp &&
-                          (plan ? (
-                            <button
-                              className="settle"
-                              onClick={() => {
-                                setPayEdit(null);
-                                setRowEdit({ list: 'debts', id: debt.id, pay: true });
-                              }}
-                              aria-label={`Record a payment for ${debt.person}, ${fmt(sum.nextAmount)}`}
-                            >
-                              Pay
-                            </button>
-                          ) : (
-                            <button
-                              className="settle"
-                              onClick={() => settleDebt(debt, left, `Settled with ${debt.person}, ${fmt(left)}.`)}
-                              aria-label={`Settle with ${debt.person}, ${fmt(left)}`}
-                            >
-                              Settle
-                            </button>
-                          ))}
-                        <div className="loan-meta">
-                          <div
-                            className="loan-bar"
-                            role="progressbar"
-                            aria-label={`Paid so far, ${debt.person}`}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={Math.round(sum.progress * 100)}
-                          >
-                            <i style={{ '--pct': sum.progress }} />
-                          </div>
-                          <p className="loan-plan muted">
-                            {sum.status === 'overdue' && <b className="loan-badge overdue">{sum.overdue} overdue</b>}
-                            {paidUp && <b className="loan-badge">Paid</b>}
-                            <span>
-                              {[
-                                `${fmt(sum.paid)} paid`,
-                                plan && `${rowsPaid} of ${sum.schedule.length} installments`,
-                                !paidUp && sum.nextDue && `next ${fmt(sum.nextAmount)} due ${dueLabel(sum.nextDue)}`
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </span>
-                          </p>
-                        </div>
-                        {editingThis && loanPanel(debt, sum, 'loan-m')}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-
-            <div className="loans-desktop">
-              <section className="card pad loans-main">
-                <div className="card-title-row">
-                  <h1>Loans</h1>
-                  {data.debts.length === 0 && <p className="card-empty">No loans yet.</p>}
-                </div>
-                {data.debts.length > 0 && (
+                <>
                   <dl className="math loans-math">
                     <div>
                       <dt>You owe</dt>
@@ -5399,269 +5362,125 @@ export default function App() {
                       <dd className="pos"><Money value={owedToMeTotal} sym={sym} /></dd>
                     </div>
                   </dl>
-                )}
-                {data.debts.length > 1 && (
-                  <fieldset className="radio-seg loan-filter">
-                    <legend className="sr-only">Show loans</legend>
-                    {[
-                      ['all', 'All'],
-                      ['active', 'Active'],
-                      ['overdue', 'Overdue'],
-                      ['paid', 'Paid']
-                    ].map(([value, label]) => (
-                      <label key={value}>
-                        <input type="radio" name="loanFilterDesktop" value={value} checked={loanFilter === value} onChange={() => setLoanFilter(value)} />
-                        <span>
-                          {label}
-                          <small className="num">{loanCounts[value]}</small>
-                        </span>
-                      </label>
-                    ))}
-                  </fieldset>
-                )}
-                {data.debts.length === 0 ? null : sortedLoans.length === 0 ? (
-                  <p className="card-empty">No {loanFilter} loans.</p>
-                ) : (
-                  <div className="scroll-shell">
-                  <div className="loan-table-wrap" ref={setLoanScrollEl}>
-                  <table className="loan-table">
-                    <caption className="sr-only">Loans</caption>
-                    <colgroup>
-                      <col className="col-loan" />
-                      <col className="col-direction" />
-                      <col className="col-balance" />
-                      <col className="col-progress" />
-                      <col className="col-installments" />
-                      <col className="col-next" />
-                      <col className="col-actions" />
-                    </colgroup>
-                    <thead>
-                      <tr>
-                        <th scope="col">Loan</th>
-                        <th scope="col">Direction</th>
-                        {loanSortHeader('balance', 'Balance')}
-                        {loanSortHeader('progress', 'Progress')}
-                        <th scope="col">Instal&shy;ments</th>
-                        {loanSortHeader('due', 'Next due')}
-                        <th scope="col"><span className="sr-only">Actions</span></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sortedLoans.map(({ debt, sum }) => {
-                        const editingThis = rowEdit?.list === 'debts' && rowEdit.id === debt.id;
+                  {duesThisMonth > 0 && (
+                    <p className="loans-due">
+                      <Money value={duesThisMonth} sym={sym} />
+                      <span>due this month</span>
+                    </p>
+                  )}
+                  {data.debts.length > 1 && loanFilterOptions.length > 1 && (
+                    <fieldset className="radio-seg loan-filter">
+                      <legend className="sr-only">Show loans</legend>
+                      {loanFilterOptions.map(([value, label]) => (
+                        <label key={value}>
+                          <input
+                            type="radio"
+                            name="loanFilter"
+                            value={value}
+                            checked={loanFilter === value}
+                            onChange={() => runRowTransition(() => setLoanFilter(value))}
+                          />
+                          <span>
+                            {label}
+                            <small className="num">{loanCounts[value]}</small>
+                          </span>
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
+                  {shownLoans.length === 0 ? (
+                    <p className="card-empty">No {loanFilter} loans.</p>
+                  ) : (
+                    <ul className="card-list loan-list">
+                      {shownLoans.map(({ debt, sum }) => {
                         const left = sum.remaining;
                         const iOwe = debt.type === 'i_owe';
                         const plan = debt.installment || null;
                         const paidUp = sum.status === 'paid';
-                        const rowsPaid = sum.schedule.filter((r) => r.status === 'paid').length;
-                        const pct = Math.round(sum.progress * 100);
-                        const overdue = !paidUp && sum.nextDue && sum.nextDue < todayStr;
-                        const name = loanName(debt);
-                        const counterparty = debt.person && debt.person !== name ? debt.person : null;
-                        const institution = accountLabel(debt.accountId);
-                        const closeMenu = (e) => e.currentTarget.closest('details')?.removeAttribute('open');
+                        const meta = [
+                          iOwe ? 'You owe' : 'Owed to you',
+                          paidUp
+                            ? 'Paid'
+                            : sum.status === 'overdue'
+                              ? `${sum.overdue} overdue`
+                              : sum.nextDue
+                                ? `next ${dueLabel(sum.nextDue)}`
+                                : ''
+                        ]
+                          .filter(Boolean)
+                          .join(' · ');
                         return (
-                          <React.Fragment key={debt.id}>
-                            <tr className={`loan-tr ${paidUp ? 'is-paid' : ''}`}>
-                              <th scope="row" className="loan-name-cell">
+                          <li key={debt.id} data-row={debt.id} className={`loan-row ${paidUp ? 'is-paid' : ''}`}>
+                            <button
+                              type="button"
+                              className="row-open loan-open"
+                              aria-haspopup="dialog"
+                              onClick={() => openLoanSheet(debt)}
+                            >
+                              <span className="loan-who">{debt.person}</span>
+                              <small className={`${iOwe ? 'neg' : 'pos'}${sum.status === 'overdue' ? ' loan-overdue' : ''}`}>
+                                {meta}
+                              </small>
+                            </button>
+                            <span className="num loan-amt">
+                              {fmt(paidUp ? debt.amount : left)}
+                              <small className="muted">{paidUp ? 'paid' : 'left'}</small>
+                            </span>
+                            {!paidUp &&
+                              (plan ? (
                                 <button
-                                  type="button"
-                                  className="loan-open"
-                                  aria-expanded={editingThis}
-                                  aria-controls={`loan-${debt.id}`}
-                                  onClick={() => {
-                                    setPayEdit(null);
-                                    setRowEdit(editingThis ? null : { list: 'debts', id: debt.id });
-                                  }}
+                                  className="settle loan-action"
+                                  onClick={() => openLoanSheet(debt, true)}
+                                  aria-label={`Record a payment for ${debt.person}, ${fmt(sum.nextAmount)}`}
                                 >
-                                  <span className="loan-name">{name}</span>
-                                  <span className="loan-subline">{[counterparty, institution].filter(Boolean).join(' · ') || '—'}</span>
+                                  Pay
                                 </button>
-                              </th>
-                              <td><span className={iOwe ? 'neg' : 'pos'}>{iOwe ? 'You owe' : 'Owed to you'}</span></td>
-                              <td className="loan-balance">
-                                <span className="num">{fmt(sum.remaining)}</span>
-                                <small className="muted">of {fmt(debt.amount)}</small>
-                              </td>
-                              <td>
-                                <div className="loan-progress">
-                                  <span
-                                    className="loan-progress-bar"
-                                    role="progressbar"
-                                    aria-label={`${name} paid`}
-                                    aria-valuemin={0}
-                                    aria-valuemax={100}
-                                    aria-valuenow={pct}
-                                  >
-                                    <i style={{ '--pct': pct / 100 }} />
-                                  </span>
-                                  <span className="num loan-progress-pct">{pct}%</span>
-                                </div>
-                              </td>
-                              <td className="num loan-installments">{plan ? `${rowsPaid}/${sum.schedule.length}` : '—'}</td>
-                              <td className={`loan-next ${overdue ? 'is-overdue' : ''}`}>
-                                {paidUp ? (
-                                  <span className="muted">Paid</span>
-                                ) : sum.nextDue ? (
-                                  <>
-                                    <span>{shortDay(sum.nextDue)}</span>
-                                    <small className="num">{fmt(sum.nextAmount)}</small>
-                                  </>
-                                ) : (
-                                  <span className="muted">—</span>
-                                )}
-                              </td>
-                              <td className="loan-row-actions">
-                                {!paidUp && (
-                                  <button
-                                    type="button"
-                                    className="loan-pay"
-                                    onClick={() => {
-                                      setPayEdit(null);
-                                      setRowEdit({ list: 'debts', id: debt.id, pay: true });
-                                    }}
-                                  >
-                                    Pay
-                                  </button>
-                                )}
-                                <details className="loan-menu">
-                                  <summary aria-label={`More actions for ${name}`}>
-                                    <MoreHorizontal size={16} strokeWidth={2.25} aria-hidden="true" />
-                                  </summary>
-                                  <div className="loan-menu-list">
-                                    {!paidUp && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          closeMenu(e);
-                                          setPayEdit(null);
-                                          setRowEdit({ list: 'debts', id: debt.id, pay: true });
-                                        }}
-                                      >
-                                        Record payment
-                                      </button>
-                                    )}
-                                    {!paidUp && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          closeMenu(e);
-                                          settleDebt(
-                                            debt,
-                                            left,
-                                            plan ? `Paid off ${debt.person}, ${fmt(left)}.` : `Settled with ${debt.person}, ${fmt(left)}.`
-                                          );
-                                        }}
-                                      >
-                                        {plan ? `Pay off ${fmt(left)}` : `Settle ${fmt(left)}`}
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        closeMenu(e);
-                                        setPayEdit(null);
-                                        setRowEdit({ list: 'debts', id: debt.id });
-                                      }}
-                                    >
-                                      Details and schedule
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="is-danger"
-                                      onClick={(e) => {
-                                        closeMenu(e);
-                                        removeLoan(debt);
-                                      }}
-                                    >
-                                      Delete loan
-                                    </button>
-                                  </div>
-                                </details>
-                              </td>
-                            </tr>
-                            {editingThis && (
-                              <tr className="loan-detail">
-                                <td colSpan={7}>{loanPanel(debt, sum)}</td>
-                              </tr>
-                            )}
-                          </React.Fragment>
+                              ) : (
+                                <button
+                                  className="settle loan-action"
+                                  onClick={() => settleDebt(debt, left, `Settled with ${debt.person}, ${fmt(left)}.`)}
+                                  aria-label={`Settle with ${debt.person}, ${fmt(left)}`}
+                                >
+                                  Settle
+                                </button>
+                              ))}
+                          </li>
                         );
                       })}
-                    </tbody>
-                    <tfoot className="loan-foot">
-                      <tr>
-                        <th scope="row" colSpan={2} className="loan-foot-label">
-                          {sortedLoans.length} {sortedLoans.length === 1 ? 'loan' : 'loans'} shown
-                        </th>
-                        <td className="num loan-foot-sum">
-                          <span className={shownOwed > 0 ? 'neg' : ''}>{fmt(shownOwed)}</span>
-                        </td>
-                        <td colSpan={4} className="loan-foot-note">
-                          Owed to you <span className="num pos">{fmt(shownOwedToMe)}</span>
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                  </div>
-                  <ScrollRail target={loanScrollEl} />
-                  </div>
-                )}
-              </section>
-
-              <aside className="card pad loans-side" aria-labelledby="next-payments-heading">
-                <h2 id="next-payments-heading">Next payments</h2>
-                {upcomingDues.length > 0 ? (
-                  <ul className="due-list">
-                    {upcomingDues.map((d, i) => (
-                      <li key={`${d.id}-${d.due}-${i}`} className={d.due < todayStr ? 'is-overdue' : ''}>
-                        <button type="button" className="due-btn" onClick={() => openDueLoan(d.id)}>
-                          <span className="due-date">{shortDay(d.due)}</span>
-                          <span className="due-name">{d.name}</span>
-                          <span className="num due-amount">{fmt(d.amount)}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="muted loans-side-empty">No payments scheduled.</p>
-                )}
-                <p className="due-total">
-                  <Money value={duesThisMonth} sym={sym} />
-                  <span>due this month</span>
-                </p>
-                <div className="payoff">
-                  <div className="payoff-head">
-                    <h3>Payoff progress</h3>
-                    <span className="num">{loanPayoffPct}%</span>
-                  </div>
-                  <span
-                    className="loan-progress-bar"
-                    role="progressbar"
-                    aria-label="Payoff progress across active loans"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={loanPayoffPct}
-                  >
-                    <i style={{ '--pct': loanPayoffPct / 100 }} />
-                  </span>
-                  <p className="muted">
-                    {fmt(loanAggregate.paid)} of {fmt(loanAggregate.total)} across {activeLoans.length}{' '}
-                    {activeLoans.length === 1 ? 'active loan' : 'active loans'}.
-                  </p>
-                </div>
-              </aside>
-            </div>
-            </>
+                    </ul>
+                  )}
+                </>
+              )}
+            </section>
           )}
 
           {view === 'accounts' && (
             <section className="card pad accounts-card">
               <div className="card-title-row">
                 <h1>Accounts</h1>
-                {!hasAccounts && <p className="card-empty">No accounts yet. Add one to start tracking balances.</p>}
+                {!hasAccounts && (
+                  <p className="card-empty">Cash is tracked here. Add a bank or e-wallet to track those too.</p>
+                )}
               </div>
-              {accounts.length > 1 && (
+              <div className="radio-seg account-tabs" role="group" aria-label="Accounts sections">
+                {[
+                  ['balances', 'Balances'],
+                  ['transfers', 'Transfers'],
+                  ['goals', 'Goals']
+                ].map(([tab, label]) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    aria-pressed={accountsTab === tab}
+                    onClick={() => setAccountsTab(tab)}
+                  >
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+              {accountsTab === 'balances' && (
+                <>
+              {hasAccounts && (
                 <dl className={`accounts-stats ${accountSplit ? '' : 'single'}`}>
                   <div className="stat-total">
                     <dt>Total balance</dt>
@@ -5694,29 +5513,54 @@ export default function App() {
                   )}
                 </dl>
               )}
-              {hasAccounts && (
-                <div className="accounts-table" role="table" aria-label="Accounts">
-                  <div className="accounts-head" role="row">
-                    <span role="columnheader">Institution</span>
-                    <span role="columnheader">Type</span>
-                    <span role="columnheader">Balance</span>
-                    <span role="columnheader">Share of total</span>
-                    <span role="columnheader" className="sr-only">Actions</span>
-                  </div>
-                  <ul className="account-rows" role="rowgroup">
-                  {accounts.map((acc) => {
+              <div className="accounts-table" role="table" aria-label="Accounts">
+                <div className="accounts-head" role="row">
+                  <span role="columnheader">Institution</span>
+                  <span role="columnheader">Type</span>
+                  <span role="columnheader">Balance</span>
+                  <span role="columnheader" className="sr-only">Actions</span>
+                </div>
+                <ul className="account-rows" role="rowgroup">
+                  {accountRows.map((acc) => {
                     const editingThis = rowEdit?.list === 'accounts' && rowEdit.id === acc.id;
-                    const live = balanceOf(acc);
+                    const live = acc.live;
                     const editPresets = ACCOUNT_PRESETS[editAccountType] || ACCOUNT_PRESETS.bank;
-                    const share = grossBalances > 0 ? (Math.abs(live) / grossBalances) * 100 : 0;
+                    const rowKey = acc.isCashRow ? 'cash' : acc.id;
                     return (
                       <li
-                        key={acc.id}
-                        data-row={acc.id}
+                        key={rowKey}
+                        data-row={rowKey}
                         role="row"
                         className={`account-row ${live < 0 ? 'is-overdraft' : ''}`}
                       >
-                        {editingThis ? (
+                        {editingThis ? acc.isCashRow ? (
+                          <form className="row-edit account-edit" onSubmit={saveCash}>
+                            <label className="field balance">
+                              <span>Balance now</span>
+                              <input
+                                name="balance"
+                                type="text"
+                                inputMode="decimal"
+                                defaultValue={live}
+                                autoComplete="off"
+                                required
+                                autoFocus
+                                aria-describedby="cash-hint"
+                                onInput={numericLock}
+                              />
+                            </label>
+                            <p id="cash-hint" className="hint grow-full">
+                              Started at {fmt(Number(data.settings.cashBalance) || 0)}. Correcting the balance moves that
+                              starting figure, and your entries stay as they are.
+                            </p>
+                            <div className="row-edit-actions">
+                              <button type="submit" className="btn ink">Save</button>
+                              <button type="button" className="btn outline" onClick={() => setRowEdit(null)}>
+                                Cancel
+                              </button>
+                            </div>
+                          </form>
+                        ) : (
                           <form className="row-edit account-edit" onSubmit={(e) => saveAccount(e, acc)}>
                             <fieldset className="radio-seg grow-full">
                               <legend className="sr-only">Kind of account</legend>
@@ -5799,33 +5643,29 @@ export default function App() {
                               <span className="acct-name">{acc.name}</span>
                             </div>
                             <span
-                              className={`type-pill ${acc.type === 'ewallet' ? 'wallet' : 'bank'}`}
+                              className={`type-pill ${acc.isCashRow ? 'cash' : acc.type === 'ewallet' ? 'wallet' : 'bank'}`}
                               role="cell"
                             >
-                              {accountTypeLabel(acc.type)}
+                              {acc.isCashRow ? 'Cash' : accountTypeLabel(acc.type)}
                             </span>
                             <span className={`acct-balance ${live < 0 ? 'neg' : ''}`} role="cell">
                               {live < 0 && (
                                 <span
                                   className="overdraft-flag"
                                   tabIndex={0}
-                                  aria-describedby={`od-${acc.id}`}
+                                  aria-describedby={`od-${rowKey}`}
                                   aria-label={`${acc.name} is overdrawn`}
                                 >
                                   <TriangleAlert size={16} strokeWidth={2.25} aria-hidden="true" />
-                                  <span className="overdraft-pop" id={`od-${acc.id}`} role="tooltip">
-                                    {acc.name} is below zero. Transfer money in to clear it.
+                                  <span className="overdraft-pop" id={`od-${rowKey}`} role="tooltip">
+                                    {acc.isCashRow
+                                      ? 'Cash is below zero. Add cash or correct the balance.'
+                                      : `${acc.name} is below zero. Transfer money in to clear it.`}
                                   </span>
                                 </span>
                               )}
                               <Money value={live} sym={sym} />
                             </span>
-                            <div className="acct-share" role="cell">
-                              <span className="acct-share-track" aria-hidden="true" style={{ '--share': share / 100 }}>
-                                <i />
-                              </span>
-                              <span className="acct-share-pct">{Math.round(share)}%</span>
-                            </div>
                             <div
                               className={`acct-actions ${acctMenu?.id === acc.id ? 'is-open' : ''}`}
                               role="cell"
@@ -5859,7 +5699,7 @@ export default function App() {
                                   type="button"
                                   onClick={() => {
                                     setAcctMenu(null);
-                                    setHistoryFilter('', '', String(acc.id), 'all');
+                                    setHistoryFilter('', '', acc.isCashRow ? 'cash' : String(acc.id), 'all');
                                     go('today');
                                     setTimeout(() => {
                                       document.getElementById('history-section')?.scrollIntoView({
@@ -5870,7 +5710,7 @@ export default function App() {
                                 >
                                   View entries
                                 </button>
-                                {live < 0 && (
+                                {live < 0 && (!acc.isCashRow || accounts.some((a) => balanceOf(a) >= Math.abs(live))) && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -5878,7 +5718,7 @@ export default function App() {
                                       const donor = accounts.find((a) => a.id !== acc.id && balanceOf(a) >= Math.abs(live));
                                       openAddSheet('transfer', {
                                         fromId: donor?.id ?? null,
-                                        toId: acc.id,
+                                        toId: acc.isCashRow ? null : acc.id,
                                         amount: round2(Math.abs(live))
                                       });
                                     }}
@@ -5886,19 +5726,23 @@ export default function App() {
                                     Transfer in to clear
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setAcctMenu(null);
-                                    openAddSheet('transfer', {
-                                      fromId: acc.id,
-                                      toId: accounts.find((a) => a.id !== acc.id)?.id ?? null
-                                    });
-                                  }}
-                                >
-                                  <ArrowLeftRight size={15} strokeWidth={2} aria-hidden="true" />
-                                  Transfer
-                                </button>
+                                {(!acc.isCashRow || accounts.length > 0) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAcctMenu(null);
+                                      openAddSheet('transfer', {
+                                        fromId: acc.isCashRow ? null : acc.id,
+                                        toId: acc.isCashRow
+                                          ? accounts[0]?.id ?? null
+                                          : accounts.find((a) => a.id !== acc.id)?.id ?? null
+                                      });
+                                    }}
+                                  >
+                                    <ArrowLeftRight size={15} strokeWidth={2} aria-hidden="true" />
+                                    Transfer
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -5906,18 +5750,20 @@ export default function App() {
                                     startEditAccount(acc);
                                   }}
                                 >
-                                  Edit account
+                                  {acc.isCashRow ? 'Edit balance' : 'Edit account'}
                                 </button>
-                                <button
-                                  type="button"
-                                  className="danger"
-                                  onClick={() => {
-                                    setAcctMenu(null);
-                                    removeAccount(acc);
-                                  }}
-                                >
-                                  Delete account
-                                </button>
+                                {!acc.isCashRow && (
+                                  <button
+                                    type="button"
+                                    className="danger"
+                                    onClick={() => {
+                                      setAcctMenu(null);
+                                      removeAccount(acc);
+                                    }}
+                                  >
+                                    Delete account
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </>
@@ -5927,8 +5773,9 @@ export default function App() {
                   })}
                   </ul>
                 </div>
+                </>
               )}
-              {hasAccounts && (
+              {accountsTab === 'transfers' && hasAccounts && (
               <div className="transfers">
                 <div className="card-title-row">
                   <h2>Transfers</h2>
@@ -6017,6 +5864,7 @@ export default function App() {
                     )}
               </div>
               )}
+              {accountsTab === 'goals' && (
               <div className="goals">
                 <div className="card-title-row">
                   <h2>Savings goals</h2>
@@ -6220,6 +6068,7 @@ export default function App() {
                   </p>
                 )}
               </div>
+              )}
             </section>
           )}
 
@@ -6318,8 +6167,8 @@ export default function App() {
                     </fieldset>
                     <small>
                       {data.settings.todaySources === 'custom'
-                        ? 'Only the sources you pick count toward today.'
-                        : 'Cash, bank and e-wallet entries count toward today.'}
+                        ? 'Only the sources you pick count toward today and the month total.'
+                        : 'Cash, bank and e-wallet entries count toward today and the month total.'}
                     </small>
                   </div>
                   <fieldset className="chips today-sources" aria-label="Sources counted in Today">
@@ -6364,7 +6213,7 @@ export default function App() {
                     open={budgetMoreOpen}
                     onToggle={() => setPref('budgetMoreOpen', !budgetMoreOpen)}
                     summary={[
-                      skipWeekends ? 'Weekdays only' : 'Every day',
+                      daysLabel(savedDailyDays),
                       `month starts ${ordinal(monthStartDay)}`,
                       resetCarryMonthly ? 'start fresh' : 'keep the carry',
                       `warn at ${data.settings.alertThreshold}%`
@@ -6374,16 +6223,47 @@ export default function App() {
                   <div className="field">
                     <span id="budget-days-label">Daily budget on</span>
                     <fieldset className="radio-seg" aria-labelledby="budget-days-label">
-                      <label>
-                        <input type="radio" name="budgetDays" value="every" defaultChecked={!skipWeekends} />
-                        <span>Every day</span>
-                      </label>
-                      <label>
-                        <input type="radio" name="budgetDays" value="weekdays" defaultChecked={skipWeekends} />
-                        <span>Weekdays only</span>
-                      </label>
+                      {[
+                        ['every', 'Every day'],
+                        ['weekdays', 'Weekdays'],
+                        ['custom', 'Custom']
+                      ].map(([value, label]) => (
+                        <label key={value}>
+                          <input
+                            type="radio"
+                            name="budgetDayPreset"
+                            value={value}
+                            checked={dailyDaysMode === value}
+                            onChange={() => {}}
+                          />
+                          <span>{label}</span>
+                        </label>
+                      ))}
                     </fieldset>
-                    <small>Weekends add nothing, but weekend spending still counts.</small>
+                    {dailyDaysMode === 'custom' && (
+                      <fieldset className="chips budget-days" aria-label="Days that add the daily budget">
+                        {ALL_DAYS.map((d) => (
+                          <label key={d} className="chip">
+                            <input
+                              type="checkbox"
+                              name="budgetDay"
+                              value={d}
+                              aria-label={DAY_FULL_NAMES[d]}
+                              checked={dailyDaysDraft.includes(d)}
+                              onChange={() => {}}
+                            />
+                            <span>{DAY_NAMES[d]}</span>
+                          </label>
+                        ))}
+                      </fieldset>
+                    )}
+                    <small>
+                      {dailyDaysMode === 'custom'
+                        ? 'Picked days add your daily amount. Other days add nothing, but spending still counts.'
+                        : dailyDaysMode === 'weekdays'
+                          ? 'Weekends add nothing, but weekend spending still counts.'
+                          : 'Every day adds your daily amount.'}
+                    </small>
                   </div>
                   <label className="field">
                     <span>Your month starts on the</span>
@@ -6416,8 +6296,15 @@ export default function App() {
                 </form>
               </section>
 
-              <section className="card pad settings-cats" id="categories-settings" aria-labelledby="cats-heading">
-                <h2 id="cats-heading">Categories</h2>
+              <section className="card pad settings-cats" id="categories-settings" aria-label="Categories">
+                <Fold
+                  id="categories-settings-body"
+                  label="Categories"
+                  open={categoriesOpen}
+                  onToggle={() => setPref('categoriesOpen', !categoriesOpen)}
+                  summary={`${categories.length} categories`}
+                />
+                <div className="fold-body" id="categories-settings-body" hidden={!categoriesOpen}>
                 <div className="cat-head" aria-hidden="true">
                   <span>Ink</span>
                   <span>Name</span>
@@ -6508,6 +6395,7 @@ export default function App() {
                   </label>
                   <button type="submit" className="btn ink">Add</button>
                 </form>
+                </div>
               </section>
 
               {(canInstall || (IOS_NOT_INSTALLED && !installHintOff)) && (
@@ -6560,7 +6448,8 @@ export default function App() {
                 <p className="hint backup-status">
                   {lastBackup ? `Last backed up ${dueLabel(lastBackup)}.` : 'Never backed up yet.'}
                 </p>
-                <div className="btn-row">
+                <p className="settings-group-label">Backup</p>
+                <div className="btn-row data-actions">
                   <button
                     type="button"
                     onClick={exportJSON}
@@ -6575,6 +6464,9 @@ export default function App() {
                     <Upload size={16} strokeWidth={2} aria-hidden="true" /> Restore backup
                     <input type="file" accept=".json,application/json" onChange={importJSON} className="sr-only" />
                   </label>
+                </div>
+                <p className="settings-group-label">Spreadsheet</p>
+                <div className="btn-row data-actions">
                   <button
                     type="button"
                     onClick={exportCSV}
@@ -6628,8 +6520,12 @@ export default function App() {
               Undo
             </button>
           </div>
+        ) : lostUndo && !notice ? (
+          <div className="toast undo-toast is-leaving" aria-hidden="true">
+            <span>{lostUndo.message}</span>
+          </div>
         ) : notice ? (
-          <div className={`toast ${noticeIsError ? 'error' : ''}`}>{notice}</div>
+          <div key={noticeKey} className={`toast ${noticeIsError ? 'error' : ''}`}>{notice}</div>
         ) : (
           hasNewBuild && (
             <div className="toast update-toast">
@@ -6655,10 +6551,10 @@ export default function App() {
         <form onSubmit={handleExpenseSubmit} className="sheet-body">
           <div
             className="sheet-head"
-            onPointerDown={onSheetDragStart}
-            onPointerMove={onSheetDragMove}
-            onPointerUp={onSheetDragEnd}
-            onPointerCancel={onSheetDragEnd}
+            onPointerDown={sheetMotion.onPointerDown}
+            onPointerMove={sheetMotion.onPointerMove}
+            onPointerUp={sheetMotion.onPointerUp}
+            onPointerCancel={sheetMotion.onPointerCancel}
           >
             <span className="sheet-grip" aria-hidden="true" />
             <h2 id="expense-sheet-title">
@@ -6694,13 +6590,13 @@ export default function App() {
               ))}
             </div>
           )}
-          {!editing && sheetMemory.recent.length > 0 && (
+          {!editing && !amountExpr && sheetMemory.recent.length > 0 && (
             <div className="recent" role="group" aria-labelledby="recent-name">
               <span id="recent-name" className="recent-name">
                 Recent
               </span>
               <div className="recent-row">
-                {sheetMemory.recent.map((r) => (
+                {sheetMemory.recent.slice(0, 3).map((r) => (
                   <button key={r.id} type="button" className="recent-pick" onClick={() => fillFromRecent(r)}>
                     <span className="recent-what">{r.note || (sheetKind === 'income' ? 'Income' : r.category)}</span>
                     <span className="num recent-amt">{fmt(r.amount)}</span>
@@ -6709,11 +6605,23 @@ export default function App() {
               </div>
             </div>
           )}
-          <label className="field big-amount">
-            <span>Amount</span>
+          <div className="field big-amount">
+            <div className="amount-head">
+              <label htmlFor="sheet-amount">Amount</label>
+              <button
+                type="button"
+                className="legend-link amount-ops-toggle"
+                aria-expanded={amountOpsOpen}
+                aria-controls="amount-ops"
+                onClick={() => setAmountOpsOpen((v) => !v)}
+              >
+                {amountOpsOpen ? 'Done' : 'Calculator'}
+              </button>
+            </div>
             <div className="amount-wrap">
               <span className="amount-sym">{sym}</span>
               <input
+                id="sheet-amount"
                 ref={amountInputRef}
                 name="amount"
                 type="text"
@@ -6740,11 +6648,40 @@ export default function App() {
                 required
               />
             </div>
+            <div className="amount-ops" id="amount-ops" role="group" aria-label="Math operators" hidden={!amountOpsOpen}>
+              {[
+                ['+', '+', 'Add'],
+                ['-', '−', 'Subtract'],
+                ['*', '×', 'Multiply'],
+                ['/', '÷', 'Divide']
+              ].map(([op, glyph, label]) => (
+                <button
+                  key={op}
+                  type="button"
+                  aria-label={label}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const el = amountInputRef.current;
+                    if (!el) return;
+                    const start = el.selectionStart ?? el.value.length;
+                    const end = el.selectionEnd ?? el.value.length;
+                    const next = `${el.value.slice(0, start)}${op}${el.value.slice(end)}`;
+                    el.value = next;
+                    el.setCustomValidity('');
+                    el.focus();
+                    el.setSelectionRange?.(start + 1, start + 1);
+                    setAmountExpr(next);
+                  }}
+                >
+                  {glyph}
+                </button>
+              ))}
+            </div>
             {Number.isFinite(amountExprVal) && amountExprVal > 0 && (
               <small className="hint amount-preview">= {fmt(amountExprVal)}</small>
             )}
-          </label>
-          <fieldset className="chips" hidden={sheetKind === 'income'} aria-labelledby="chips-name">
+          </div>
+          <fieldset className="chips cat-chips" hidden={sheetKind === 'income'} aria-labelledby="chips-name">
             <legend>
               <span id="chips-name">Category</span>
               <button
@@ -6752,6 +6689,7 @@ export default function App() {
                 className="legend-link"
                 onClick={() =>
                   closeSheet(() => {
+                    setPref('categoriesOpen', true);
                     go('settings');
                     setTimeout(
                       () => document.getElementById('categories-settings')?.scrollIntoView({ behavior: 'smooth' }),
@@ -6788,93 +6726,99 @@ export default function App() {
               ))}
             </fieldset>
           )}
-          <label className="field">
-            <span>Note</span>
-            <input
-              name="note"
-              type="text"
-              list="note-suggest"
-              maxLength={NOTE_MAX}
-              placeholder={sheetKind === 'income' ? 'Tutoring' : 'Iced coffee'}
-              enterKeyHint="done"
-              autoComplete="off"
-              aria-describedby={sheetSubMatch ? 'note-hint' : undefined}
-              onInput={(e) => {
-                const value = e.currentTarget.value;
-                setSheetNote(value);
-                if (sheetKind !== 'expense' || editing) return;
-                const cat = sheetMemory.noteCategory.get(value.trim().toLowerCase());
-                if (cat && categories.some((c) => c.name === cat)) e.currentTarget.form.elements.category.value = cat;
-              }}
-            />
-            {sheetSubMatch && (
-              <small id="note-hint" className="hint">
-                Already a subscription:{' '}
-                {sheetSubMatch.billingDay
-                  ? "it's logged on its billing day."
-                  : 'logging it here counts it twice.'}
-              </small>
-            )}
-          </label>
-          <datalist id="note-suggest">
-            {sheetMemory.notes.map((n) => (
-              <option key={n} value={n} />
-            ))}
-          </datalist>
-          <div className="sheet-when">
-            <div className="when-bar">
-              <button
-                type="button"
-                className="when-sum"
-                aria-expanded={sheetWhenOpen || !!sheetDateReason}
-                aria-controls="sheet-when-fields"
-                onClick={() => {
-                  const next = !sheetWhenOpen;
-                  setSheetWhenOpen(next);
-                  if (next) requestAnimationFrame(() => sheetRef.current?.querySelector('input[name="date"]')?.focus());
+          <button
+            type="button"
+            className="sheet-more"
+            aria-expanded={sheetExtraOpen}
+            aria-controls="sheet-extra"
+            onClick={() => {
+              const next = !sheetExtraOpen;
+              setSheetExtraOpen(next);
+              if (next) requestAnimationFrame(() => sheetRef.current?.querySelector('input[name="note"]')?.focus());
+            }}
+          >
+            <span className="sheet-more-text">{sheetNote || 'Add note'}</span>
+            <span className="when-label">
+              {whenLabel}
+              {sheetExtraOpen ? ' · Done' : ' · Change'}
+            </span>
+          </button>
+          <div id="sheet-extra" className="sheet-extra" hidden={!sheetExtraOpen}>
+            <label className="field">
+              <span>Note</span>
+              <input
+                name="note"
+                type="text"
+                list="note-suggest"
+                maxLength={NOTE_MAX}
+                placeholder={sheetKind === 'income' ? 'Tutoring' : 'Iced coffee'}
+                enterKeyHint="done"
+                autoComplete="off"
+                aria-describedby={sheetSubMatch ? 'note-hint' : undefined}
+                onInput={(e) => {
+                  const value = e.currentTarget.value;
+                  setSheetNote(value);
+                  if (sheetKind !== 'expense' || editing) return;
+                  const cat = sheetMemory.noteCategory.get(value.trim().toLowerCase());
+                  if (cat && categories.some((c) => c.name === cat)) e.currentTarget.form.elements.category.value = cat;
                 }}
-              >
-                <span className="when-label">{whenLabel}</span>
-                <span className="when-change">{sheetWhenOpen || sheetDateReason ? 'Done' : 'Change'}</span>
-              </button>
-              <button
-                type="button"
-                className={`when-quick ${isYesterday ? 'is-active' : ''}`}
-                aria-pressed={isYesterday}
-                onClick={() => {
-                  const form = sheetRef.current?.querySelector('form');
-                  if (!form) return;
-                  const nextDate = isYesterday ? todayStr : yesterdayStr;
-                  form.elements.date.value = nextDate;
-                  setSheetDate(nextDate);
-                }}
-              >
-                {isYesterday ? 'Today' : 'Yesterday'}
-              </button>
-            </div>
-            <div className="sheet-row when" id="sheet-when-fields" hidden={!(sheetWhenOpen || sheetDateReason)}>
-              <label className="field">
-                <span>Date</span>
-                <input
-                  name="date"
-                  type="date"
-                  required
-                  max={todayStr}
-                  aria-describedby={sheetDateReason ? 'date-hint' : undefined}
-                  onChange={(e) => setSheetDate(e.currentTarget.value)}
-                />
-              </label>
-              <label className="field">
-                <span>Time</span>
-                <input name="time" type="time" onChange={(e) => setSheetTime(e.currentTarget.value)} />
-              </label>
-              {sheetDateReason && (
-                <small id="date-hint" className="hint when-hint">
-                  {sheetDateReason === 'closed-month'
-                    ? "That month started fresh, so this won't change today's number."
-                    : "Before your daily budget started, so this won't change today's number."}
+              />
+              {sheetSubMatch && (
+                <small id="note-hint" className="hint">
+                  Already a subscription:{' '}
+                  {sheetSubMatch.billingDay
+                    ? "it's logged on its billing day."
+                    : 'logging it here counts it twice.'}
                 </small>
               )}
+            </label>
+            <datalist id="note-suggest">
+              {sheetMemory.notes.map((n) => (
+                <option key={n} value={n} />
+              ))}
+            </datalist>
+            <div className="sheet-when">
+              <div className="when-bar">
+                <span className="when-label">{whenLabel}</span>
+                <button
+                  type="button"
+                  className={`when-quick ${isYesterday ? 'is-active' : ''}`}
+                  aria-pressed={isYesterday}
+                  onClick={() => {
+                    const form = sheetRef.current?.querySelector('form');
+                    if (!form) return;
+                    const nextDate = isYesterday ? todayStr : yesterdayStr;
+                    form.elements.date.value = nextDate;
+                    setSheetDate(nextDate);
+                  }}
+                >
+                  {isYesterday ? 'Today' : 'Yesterday'}
+                </button>
+              </div>
+              <div className="sheet-row when" id="sheet-when-fields">
+                <label className="field">
+                  <span>Date</span>
+                  <input
+                    name="date"
+                    type="date"
+                    required
+                    max={todayStr}
+                    aria-describedby={sheetDateReason ? 'date-hint' : undefined}
+                    onChange={(e) => setSheetDate(e.currentTarget.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>Time</span>
+                  <input name="time" type="time" onChange={(e) => setSheetTime(e.currentTarget.value)} />
+                </label>
+                {sheetDateReason && (
+                  <small id="date-hint" className="hint when-hint">
+                    {sheetDateReason === 'closed-month'
+                      ? "That month started fresh, so this won't change today's number."
+                      : "Before your daily budget started, so this won't change today's number."}
+                  </small>
+                )}
+              </div>
             </div>
           </div>
           <div className="sheet-foot">
@@ -6888,7 +6832,7 @@ export default function App() {
                   Duplicate
                 </button>
               ) : (
-                <button type="submit" data-again="1" className="btn outline big">
+                <button type="submit" data-again="1" className="btn text-btn big">
                   Save &amp; add another
                 </button>
               )}
@@ -6911,7 +6855,13 @@ export default function App() {
         onClick={(e) => e.target === addSheetRef.current && closeAddSheet()}
       >
         <div className="sheet-body">
-          <div className="sheet-head" onPointerDown={onAddSheetDragStart} onPointerMove={onAddSheetDragMove} onPointerUp={onAddSheetDragEnd} onPointerCancel={onAddSheetDragEnd}>
+          <div
+            className="sheet-head"
+            onPointerDown={addSheetMotion.onPointerDown}
+            onPointerMove={addSheetMotion.onPointerMove}
+            onPointerUp={addSheetMotion.onPointerUp}
+            onPointerCancel={addSheetMotion.onPointerCancel}
+          >
             <span className="sheet-grip" aria-hidden="true" />
             <h2 id="add-sheet-title">{view === 'accounts' ? ADD_SHEET_LABELS[addSheetKind] : ADD_FORMS[view] ? ADD_FORMS[view][1] : 'Add'}</h2>
             <button type="button" className="icon-btn" onClick={() => closeAddSheet()} aria-label="Close">
@@ -7150,6 +7100,64 @@ export default function App() {
           </form>
         )}
         </div>
+      </dialog>
+
+      <dialog
+        ref={loanSheetRef}
+        className="sheet loan-sheet"
+        aria-labelledby="loan-sheet-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          closeLoanSheet();
+        }}
+        onClick={(e) => e.target === loanSheetRef.current && closeLoanSheet()}
+      >
+        {editingLoan && editingLoanSum && (
+          <div className="sheet-body loan-sheet-body">
+            <div className="sheet-head loan-sheet-head">
+              <span className="sheet-grip" aria-hidden="true" />
+              <div className="loan-sheet-heading">
+                <h2 id="loan-sheet-title">{editingLoan.person}</h2>
+                {editingLoanMeta && <p className="loan-sheet-meta">{editingLoanMeta}</p>}
+              </div>
+              <button type="button" className="icon-btn" onClick={closeLoanSheet} aria-label="Close">
+                <X size={22} strokeWidth={2} />
+              </button>
+            </div>
+            <div className="loan-sheet-summary">
+              <div className="loan-sheet-balance">
+                <span className="loan-sheet-label">
+                  {editingLoan.type === 'i_owe' ? 'You owe' : 'Owed to you'}
+                </span>
+                <span className={`num loan-sheet-amount ${editingLoan.type === 'i_owe' ? 'neg' : 'pos'}`}>
+                  {fmt(editingLoanSum.status === 'paid' ? editingLoan.amount : editingLoanSum.remaining)}
+                </span>
+                <small className="muted">
+                  {editingLoanSum.status === 'paid' ? 'paid off' : `of ${fmt(editingLoan.amount)}`}
+                </small>
+              </div>
+              <div className="loan-sheet-progress">
+                <span
+                  className="loan-progress-bar"
+                  role="progressbar"
+                  aria-label={`Paid so far, ${editingLoan.person}`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(editingLoanSum.progress * 100)}
+                >
+                  <i style={{ '--pct': editingLoanSum.progress }} />
+                </span>
+                <span className="num loan-progress-pct">{Math.round(editingLoanSum.progress * 100)}%</span>
+                <small className="loan-sheet-count">
+                  {editingLoan.installment
+                    ? `${editingLoanSum.schedule.filter((r) => r.status === 'paid').length} of ${editingLoanSum.schedule.length} installments`
+                    : `${fmt(editingLoanSum.paid)} paid`}
+                </small>
+              </div>
+            </div>
+            {loanPanel(editingLoan, editingLoanSum)}
+          </div>
+        )}
       </dialog>
 
       <dialog

@@ -1,6 +1,9 @@
 
+import { readMigratedStorage } from './logic.js';
+
 const GA_ID = String(import.meta.env.VITE_GA_ID || '').trim();
 const STORAGE_KEY = 'pera_consent_v1';
+const LEGACY_STORAGE_KEY = 'stdynt_consent_v1';
 const CHOICES = new Set(['granted', 'denied']);
 
 export const analyticsEnabled = Boolean(GA_ID);
@@ -12,12 +15,8 @@ const gtag = function gtag() {
 let loaded = false;
 
 export const getChoice = () => {
-  try {
-    const value = localStorage.getItem(STORAGE_KEY);
-    return CHOICES.has(value) ? value : null;
-  } catch {
-    return null;
-  }
+  const value = readMigratedStorage(localStorage, STORAGE_KEY, LEGACY_STORAGE_KEY);
+  return CHOICES.has(value) ? value : null;
 };
 
 const signals = (granted) => ({

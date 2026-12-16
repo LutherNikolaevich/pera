@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeBudget, foldDelta, cashOnlyBaseFix, suggestDaily, dueBillingDates } from '../src/budget.js';
+import { computeBudget, foldDelta, cashOnlyBaseFix, suggestDaily, dueBillingDates, cashBalance } from '../src/budget.js';
 import { sanitizeData } from '../src/sanitize.js';
 
 const todayStr = '2026-11-23';
@@ -193,7 +193,20 @@ test('sanitize defaults and migrates the today sources', () => {
   assert.equal(sanitizeData({ settings: { todaySources: 'nope' } }, opts).settings.todaySources, 'all');
 });
 
-test('monthly cash totals ignore accounts and use cash-side transfers', async () => {
+test('sanitize migrates weekday settings to daily days and keeps starting cash', () => {
+  const opts = { todayStr, currencies: ['$'], defaultCategory: 'Other', defaultSettings: { currency: '$', alertThreshold: 80 } };
+  const legacy = sanitizeData({ settings: { skipWeekends: true, cashBalance: 25.5 } }, opts).settings;
+  assert.deepEqual(legacy.dailyDays, [1, 2, 3, 4, 5]);
+  assert.equal('skipWeekends' in legacy, false);
+  assert.equal(legacy.cashBalance, 25.5);
+  assert.deepEqual(sanitizeData({ settings: { skipWeekends: false } }, opts).settings.dailyDays, [0, 1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(sanitizeData({ settings: { dailyDays: [5, 1, 1, 9, 'x', 0] } }, opts).settings.dailyDays, [0, 1, 5]);
+  assert.deepEqual(sanitizeData({ settings: { dailyDays: [] } }, opts).settings.dailyDays, [0, 1, 2, 3, 4, 5, 6]);
+  assert.equal(sanitizeData({ settings: { cashBalance: 'nope' } }, opts).settings.cashBalance, 0);
+  assert.equal(sanitizeData({ settings: { cashBalance: -12.346 } }, opts).settings.cashBalance, -12.35);
+});
+
+test('monthly totals count all accounts by default and ignore internal transfers', async () => {
   const { computeMonthlyCash } = await import('../src/budget.js');
   assert.equal(typeof computeMonthlyCash, 'function');
   const period = { start: '2026-11-01', end: '2026-12-01' };
@@ -214,15 +227,39 @@ test('monthly cash totals ignore accounts and use cash-side transfers', async ()
     ],
     period
   });
-  assert.deepEqual(totals, { spent: 30, earned: 5, moved: 15, pending: 20 });
+  assert.deepEqual(totals, { spent: 130, earned: 55, moved: 0, pending: 100 });
   const committed = totals.spent + totals.pending;
   const available = 500 + totals.earned + totals.moved;
-  assert.equal(committed, 50);
-  assert.equal(available, 520);
-  assert.equal(available - committed, 470);
+  assert.equal(committed, 230);
+  assert.equal(available, 555);
+  assert.equal(available - committed, 325);
 });
 
-test('monthly pending subscriptions use cash payments only', async () => {
+test('monthly totals follow custom Today scope', async () => {
+  const { computeMonthlyCash } = await import('../src/budget.js');
+  const period = { start: '2026-11-01', end: '2026-12-01' };
+  const accounts = [{ id: 'bank' }, { id: 'wallet' }];
+  const settings = { todaySources: 'custom', todayCash: false, todayAccountIds: ['bank'] };
+  const totals = computeMonthlyCash({
+    expenses: [
+      { amount: 30, date: todayStr },
+      { amount: 40, date: todayStr, accountId: 'bank' },
+      { amount: 60, date: todayStr, accountId: 'wallet' }
+    ],
+    income: [{ amount: 5, date: todayStr }, { amount: 50, date: todayStr, accountId: 'bank' }],
+    subscriptions: [{ id: 'cash-sub', cost: 20 }, { id: 'bank-sub', cost: 80, accountId: 'bank' }],
+    transfers: [
+      { amount: 10, date: todayStr, fromId: null, toId: 'bank' },
+      { amount: 25, date: todayStr, fromId: 'bank', toId: null }
+    ],
+    period,
+    settings,
+    accounts
+  });
+  assert.deepEqual(totals, { spent: 40, earned: 50, moved: -15, pending: 80 });
+});
+
+test('monthly pending subscriptions follow scope and logged payments', async () => {
   const { computeMonthlyCash } = await import('../src/budget.js');
   assert.equal(typeof computeMonthlyCash, 'function');
   const period = { start: '2026-11-01', end: '2026-12-01' };
@@ -240,7 +277,7 @@ test('monthly pending subscriptions use cash payments only', async () => {
     ],
     period
   });
-  assert.deepEqual(totals, { spent: 10, earned: 0, moved: 0, pending: 20 });
+  assert.deepEqual(totals, { spent: 50, earned: 0, moved: 0, pending: 50 });
 });
 
 test('cash<->account transfers leave today and carry unchanged', () => {
@@ -277,6 +314,95 @@ test('changing the billing day to a later one keeps the coming bill', () => {
   const sub = { since: '2026-01-05', billingDay: 25, lastLogged: '2026-11-05' };
   assert.deepEqual(dueBillingDates(sub, '2026-11-12'), []);
   assert.deepEqual(dueBillingDates(sub, '2026-11-25'), ['2026-11-25']);
+});
+
+test('custom daily budget days add the daily amount only on the picked days', () => {
+  const weekend = computeBudget({
+    settings: { ...settings, dailyDays: [0, 6] },
+    expenses: [{ amount: 30, date: '2026-11-21' }],
+    income: [],
+    todayStr,
+    accounts
+  });
+  assert.equal(weekend.dailyToday, 0);
+  assert.equal(weekend.rolloverCarryover, 170);
+  assert.equal(weekend.availableToday, 170);
+  assert.equal(weekend.dayRows.find((r) => r.date === '2026-11-21').offDay, false);
+  assert.equal(weekend.dayRows.find((r) => r.date === '2026-11-20').offDay, true);
+
+  const fridays = computeBudget({
+    settings: { ...settings, dailyDays: [5] },
+    expenses: [],
+    income: [],
+    todayStr,
+    accounts
+  });
+  assert.equal(fridays.rolloverCarryover, 100);
+  assert.equal(fridays.dailyToday, 0);
+  assert.equal(fridays.availableToday, 100);
+});
+
+test('legacy skipWeekends still budgets weekdays only', () => {
+  const b = computeBudget({ settings: { ...settings, skipWeekends: true }, expenses: [], income: [], todayStr, accounts });
+  assert.equal(b.rolloverCarryover, 100);
+  assert.equal(b.dailyToday, 100);
+});
+
+test('cash balance follows cash-only entries, transfers and savings goals', () => {
+  const total = cashBalance({
+    settings: { cashBalance: 50 },
+    income: [
+      { amount: 200, date: todayStr },
+      { amount: 999, date: todayStr, accountId: 'bank' }
+    ],
+    expenses: [
+      { amount: 30, date: todayStr },
+      { amount: 40, date: todayStr, accountId: 'bank' }
+    ],
+    transfers: [
+      { amount: 20, fromId: null, toId: 'bank' },
+      { amount: 10, fromId: 'bank', toId: null },
+      { amount: 100, fromId: 'bank', toId: 'wallet' }
+    ],
+    goals: [
+      {
+        contributions: [
+          { amount: 15, type: 'save' },
+          { amount: 5, type: 'withdraw' },
+          { amount: 50, type: 'save', accountId: 'bank' }
+        ]
+      }
+    ]
+  });
+  assert.equal(total, 200);
+  assert.equal(cashBalance({}), 0);
+});
+
+test('scoped balance follows live balances and the today sources', async () => {
+  const { scopedBalance } = await import('../src/budget.js');
+  const expenses = [
+    { amount: 83, date: todayStr },
+    { amount: 20, date: todayStr, accountId: 'bank' }
+  ];
+  const income = [
+    { amount: 200, date: todayStr },
+    { amount: 50, date: todayStr, accountId: 'bank' }
+  ];
+  const base = {
+    settings: { cashBalance: -117 },
+    accounts: [{ id: 'bank', type: 'bank', balance: 100 }],
+    expenses,
+    income,
+    transfers: [],
+    goals: []
+  };
+  assert.equal(cashBalance({ settings: base.settings, expenses, income }), 0);
+  assert.equal(scopedBalance(base), 130);
+  const custom = (patch) => ({ ...base, settings: { ...base.settings, todaySources: 'custom', ...patch } });
+  assert.equal(scopedBalance(custom({ todayCash: true, todayAccountIds: [] })), 0);
+  assert.equal(scopedBalance(custom({ todayCash: false, todayAccountIds: ['bank'] })), 130);
+  assert.equal(scopedBalance(custom({ todayCash: false, todayAccountIds: [] })), 0);
+  assert.equal(scopedBalance({}), 0);
 });
 
 test('an old carry window still yields a carried total but a bounded history list', () => {

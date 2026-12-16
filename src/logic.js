@@ -109,3 +109,21 @@ export const orderMoneyViews = (views, wide) => {
   const mid = Math.floor(rest.length / 2);
   return [...rest.slice(0, mid), today, ...rest.slice(mid)];
 };
+
+export const readMigratedStorage = (storage, nextKey, legacyKey) => {
+  try {
+    const current = storage.getItem(nextKey);
+    if (current !== null) return current;
+    const legacy = storage.getItem(legacyKey);
+    if (legacy !== null) {
+      try {
+        storage.setItem(nextKey, legacy);
+      } catch {
+      }
+      return legacy;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};

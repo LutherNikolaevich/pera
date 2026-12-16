@@ -32,7 +32,6 @@ const readBase128 = (at) => {
 
 const numTables = buf.readUInt16BE(12);
 let at = { offset: 48 };
-const tables = {};
 const order = [];
 for (let i = 0; i < numTables; i += 1) {
   const flags = buf[at.offset];
@@ -49,7 +48,6 @@ for (let i = 0; i < numTables; i += 1) {
   const origLength = readBase128(at);
   const transformed = (tag === 'glyf' || tag === 'loca') && transform === 0;
   const length = transformed ? readBase128(at) : origLength;
-  tables[tag] = length;
   order.push([tag, length]);
 }
 
