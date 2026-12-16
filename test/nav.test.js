@@ -12,18 +12,35 @@ const rule = (selector) => {
   return at < 0 ? '' : css.slice(at, css.indexOf('}', at));
 };
 
-test('bottom nav is its own view-transition group', () => {
-  assert.match(css, /\.bottom-nav\s*\{[^}]*view-transition-name:\s*nav\b/);
+test('nav surface, pill and content are separate view-transition groups', () => {
+  assert.match(css, /\.nav-surface\s*\{[^}]*view-transition-name:\s*nav-surface\b/);
+  assert.match(css, /\.nav-ink\s*\{[^}]*view-transition-name:\s*nav-ink\b/);
+  assert.match(css, /\.nav-list\s*\{[^}]*view-transition-name:\s*nav-list\b/);
 });
 
-test('bottom nav does not cross-fade between snapshots', () => {
-  assert.match(rule('::view-transition-old(nav)'), /animation:\s*none/);
-  assert.match(rule('::view-transition-old(nav)'), /display:\s*none/);
-  assert.match(rule('::view-transition-new(nav)'), /animation:\s*none/);
+test('nav surface and content do not cross-fade between snapshots', () => {
+  assert.match(rule('::view-transition-old(nav-surface)'), /animation:\s*none/);
+  assert.match(rule('::view-transition-old(nav-surface)'), /display:\s*none/);
+  assert.match(rule('::view-transition-new(nav-surface)'), /animation:\s*none/);
 });
 
-test('the active pill stays inside the nav snapshot', () => {
-  assert.doesNotMatch(css, /\.nav-ink\s*\{[^}]*view-transition-name/);
+test('the active pill slides between tabs on a spring', () => {
+  const group = rule('::view-transition-group(nav-ink)');
+  assert.match(group, /animation-duration:\s*var\(--dur-move\)/);
+  assert.match(group, /animation-timing-function:\s*var\(--spring\)/);
+  assert.match(rule('::view-transition-old(nav-ink)'), /display:\s*none/);
+  assert.match(rule('::view-transition-new(nav-ink)'), /animation:\s*none/);
+});
+
+test('nav layers stack surface below pill below content', () => {
+  const z = (selector) => Number(/z-index:\s*(\d+)/.exec(rule(selector))?.[1]);
+  assert.ok(z('::view-transition-group(nav-surface)') < z('::view-transition-group(nav-ink)'));
+  assert.ok(z('::view-transition-group(nav-ink)') < z('::view-transition-group(nav-list)'));
+});
+
+test('reduced motion fades the pill instead of sliding it', () => {
+  assert.match(css, /::view-transition-group\(nav-ink\) \{\s*animation: none !important;/);
+  assert.match(css, /::view-transition-new\(nav-ink\) \{\s*animation: sheet-fade-in 140ms ease both !important;/);
 });
 
 test('orderMoneyViews puts today first on desktop', () => {

@@ -52,7 +52,7 @@
 @property --dur-enter {
   syntax: '<time>';
   inherits: true;
-  initial-value: 460ms;
+  initial-value: 300ms;
 }
 
 @property --dur-exit {
@@ -206,7 +206,6 @@
     --accent-positive: #d8c49a;
     --accent-negative: #f59080;
     --accent-warning: #e8974f;
-    --accent-money: var(--accent-positive);
     --sun: var(--accent-positive);
     --accent-debt: var(--accent-negative);
     --red: var(--accent-negative);
@@ -229,7 +228,6 @@
     --wash-8: oklch(96% 0.017 92deg / 8%);
     --wash-10: oklch(96% 0.017 92deg / 10%);
     --wash-18: oklch(96% 0.017 92deg / 18%);
-    --wash-30: oklch(96% 0.017 92deg / 30%);
     --wash-danger: oklch(71.4% 0.142 28deg / 12%);
     --rim-1: oklch(96% 0.017 92deg / 14%);
     --rim-2: oklch(96% 0.017 92deg / 5%);
@@ -285,16 +283,16 @@
     --font-ui: 'Bricolage Grotesque Variable', 'Bricolage Fallback', system-ui, -apple-system, 'Segoe UI', sans-serif;
     --font-stamp: 'Bricolage Grotesque Variable', 'Bricolage Fallback', system-ui, sans-serif;
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-    --ease-in: cubic-bezier(0.4, 0, 1, 1);
     --ease-standard: cubic-bezier(0.2, 0, 0, 1);
     --spring: linear(0, 0.006, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%, 0.937 38.1%, 0.968 41.8%, 0.991 45.7%, 1.006 50.1%, 1.015 55%, 1.017 63.9%, 1.001 85.9%, 1);
     --spring-soft: linear(0, 0.034 3.4%, 0.13 7.4%, 0.469 18.4%, 0.672 26.5%, 0.818 34.5%, 0.912 42.4%, 0.968 50.6%, 0.998 59.6%, 1.01 69.2%, 1.006 84%, 1);
+    --spring-settle: linear(0, 0.045 5%, 0.147 10%, 0.269 15%, 0.391 20%, 0.504 25%, 0.603 30%, 0.686 35%, 0.755 40%, 0.811 45%, 0.856 50%, 0.891 55%, 0.919 60%, 0.94 65%, 0.957 70%, 0.97 75%, 0.979 80%, 0.987 85%, 0.993 90%, 0.997 95%, 1);
     --dur-tap: 90ms;
     --dur-ui: 180ms;
     --dur-move: 320ms;
-    --dur-enter: 460ms;
+    --dur-sheet: 320ms;
+    --dur-enter: 300ms;
     --dur-exit: 200ms;
-    --ease-paper: cubic-bezier(0.22, 0.9, 0.24, 1);
     --rise: 0.5rem;
     --nav-h: 4.5rem;
     --rail-w: clamp(11.5rem, 18vw, 13.5rem);
@@ -520,6 +518,20 @@
       opacity: 0;
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
+    }
+  }
+
+  @media (prefers-contrast: more) {
+    :root {
+      --fg-muted: var(--fg);
+      --fg-subtle: #dfe6d3;
+      --placeholder: #d3dcc4;
+      --line: #8fa594;
+      --line-strong: #a8b9a0;
+      --panel-line: #7f8c6a;
+      --control-border: #c3cfb2;
+      --field-border: #c3cfb2;
+      --glass-tint: var(--ground-deep);
     }
   }
 
@@ -1712,7 +1724,7 @@
     outline: none;
     transform-box: view-box;
     transition: stroke-width 0.45s var(--spring), opacity 0.3s ease;
-    animation: slice-draw var(--dur-enter) var(--ease-paper) both;
+    animation: slice-draw var(--dur-enter) var(--ease-out) both;
   }
 
   @keyframes slice-draw {
@@ -1809,7 +1821,7 @@
     background: var(--panel-line);
     transform: scaleX(0);
     transform-origin: left center;
-    animation: rule-draw var(--dur-enter) var(--ease-paper) forwards;
+    animation: rule-draw var(--dur-enter) var(--ease-out) forwards;
     animation-delay: calc(var(--n, 0) * 40ms);
   }
 
@@ -2234,6 +2246,10 @@
 
   .settings-form:has(input[name='todaySources'][value='custom']:checked) .today-sources {
     display: flex;
+  }
+
+  .budget-days {
+    margin-top: var(--space-2);
   }
 
   .today-sources .today-source-group {
@@ -2679,6 +2695,11 @@
     color: var(--text);
   }
 
+  .type-pill.cash {
+    border-color: var(--control-border);
+    color: var(--text-2);
+  }
+
   .acct-balance {
     flex: none;
     display: inline-flex;
@@ -2732,11 +2753,18 @@
       visibility var(--dur-ui) ease;
   }
 
-  .overdraft-flag:hover .overdraft-pop,
   .overdraft-flag:focus-visible .overdraft-pop {
     opacity: 1;
     visibility: visible;
     translate: 0;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .overdraft-flag:hover .overdraft-pop {
+      opacity: 1;
+      visibility: visible;
+      translate: 0;
+    }
   }
 
   .acct-share {
@@ -2820,10 +2848,13 @@
     opacity: 0;
     visibility: hidden;
     translate: 0 -0.25rem;
+    scale: 0.96;
+    transform-origin: top right;
     pointer-events: none;
     transition:
       opacity var(--dur-ui) ease,
       translate var(--dur-ui) ease,
+      scale var(--dur-ui) var(--ease-out),
       visibility var(--dur-ui) ease;
   }
 
@@ -2831,6 +2862,7 @@
     opacity: 1;
     visibility: visible;
     translate: 0;
+    scale: 1;
     pointer-events: auto;
   }
 
@@ -3135,6 +3167,20 @@
     flex-direction: column;
     align-items: flex-end;
     gap: var(--space-3);
+    transform-origin: bottom right;
+  }
+
+  .fab-actions.is-leaving {
+    animation: fab-menu-out var(--dur-exit) var(--ease-out) forwards;
+    pointer-events: none;
+  }
+
+  @keyframes fab-menu-out {
+    to {
+      opacity: 0;
+      translate: 0 0.5rem;
+      scale: 0.96;
+    }
   }
 
   .fab-action {
@@ -3189,9 +3235,7 @@
 
   @media (width <= 999px) {
     .fab {
-      transition: background-color var(--dur-ui) ease, scale 0.4s var(--spring), box-shadow var(--dur-ui) ease,
-        width 0.45s var(--spring-soft), left 0.45s var(--spring-soft), translate 0.45s var(--spring-soft),
-        gap 0.3s ease;
+      transition: background-color var(--dur-ui) ease, scale 0.4s var(--spring), box-shadow var(--dur-ui) ease;
       left: calc(100% - 1rem);
       translate: -100% 0;
       width: 3.5rem;
@@ -3219,6 +3263,16 @@
     height: 4.125rem;
     margin: 0 auto;
     padding: 0.375rem;
+
+    --tab-radius: 1.125rem;
+
+    animation: nav-in 0.6s var(--spring-soft) both;
+  }
+
+  .nav-surface {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
     border: 1px solid var(--line);
     border-radius: var(--radius-2xl);
     background: var(--ground-deep);
@@ -3226,10 +3280,16 @@
       inset 0 1px 0 var(--rim),
       0 2px 6px -2px var(--shadow-color-35),
       0 14px 32px -12px var(--shadow-color-55);
+    pointer-events: none;
+  }
 
-    --tab-radius: 1.125rem;
-
-    animation: nav-in 0.6s var(--spring-soft) both;
+  .nav-list {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex: 1 1 0;
+    align-items: stretch;
+    min-width: 0;
   }
 
   @keyframes nav-in {
@@ -3369,7 +3429,6 @@
     --accent-positive: #6d5a29;
     --accent-negative: #9c2417;
     --accent-warning: #8a5400;
-    --accent-money: var(--accent-positive);
     --sun: var(--accent-positive);
     --accent-debt: var(--accent-negative);
     --red: var(--accent-negative);
@@ -3390,7 +3449,6 @@
     --wash-8: rgb(0 0 0 / 8%);
     --wash-10: rgb(0 0 0 / 10%);
     --wash-18: rgb(0 0 0 / 18%);
-    --wash-30: rgb(0 0 0 / 30%);
     --wash-danger: rgb(156 36 23 / 12%);
     --rim-1: rgb(0 0 0 / 18%);
     --rim-2: rgb(0 0 0 / 6%);
@@ -3446,11 +3504,6 @@
   .main {
     padding-top: 0;
     gap: 0.75rem;
-  }
-
-  .pane {
-    gap: 0.75rem;
-    view-transition-name: none;
   }
 
   .card {

@@ -19,9 +19,20 @@ export const addDays = (ds, n) => {
 export const daysBetween = (from, to) =>
   Math.round((parseDate(to).getTime() - parseDate(from).getTime()) / 86400000);
 
-export const isWeekend = (s) => {
-  const day = parseDate(s).getDay();
-  return day === 0 || day === 6;
+export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
+export const WEEKDAYS = [1, 2, 3, 4, 5];
+
+export const normalizeDailyDays = (value) => {
+  if (!Array.isArray(value)) return null;
+  const days = [...new Set(value.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))];
+  return days.length > 0 ? days.sort((a, b) => a - b) : null;
+};
+
+export const dailyDaysOf = (settings = {}) => {
+  const days = normalizeDailyDays(settings.dailyDays);
+  if (days) return days;
+  if (Array.isArray(settings.dailyDays)) return [...ALL_DAYS];
+  return settings.skipWeekends === true ? [...WEEKDAYS] : [...ALL_DAYS];
 };
 
 export const isDateStr = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -65,7 +76,7 @@ export const periodTotals = (expenses, todayStr, startDay = 1, count = 6) => {
   return periods;
 };
 
-export const carryWindow = (settings, todayStr) => {
+const carryWindow = (settings, todayStr) => {
   const start = settings.dailyRolloverStartDate || todayStr;
   const base = Number(settings.rolloverBase) || 0;
   if (settings.resetCarryMonthly) {
@@ -96,11 +107,26 @@ const cashDelta = (t) => {
   return 0;
 };
 
+export const cashBalance = ({ settings = {}, expenses = [], income = [], transfers = [], goals = [] } = {}) => {
+  const amount = (x) => Number(x.amount) || 0;
+  let total = Number(settings.cashBalance) || 0;
+  for (const e of income) if (isCash(e)) total += amount(e);
+  for (const e of expenses) if (isCash(e)) total -= amount(e);
+  for (const t of transfers) total += cashDelta(t);
+  for (const g of goals) {
+    for (const c of g.contributions || []) {
+      if (!isCash(c)) continue;
+      total += c.type === 'withdraw' ? amount(c) : -amount(c);
+    }
+  }
+  return Math.round(total * 100) / 100;
+};
+
 export function computeBudget({ settings, expenses, income, todayStr, accounts = [] }) {
   const daily = Number(settings.dailyBudget) || 0;
   const hasDaily = daily > 0;
-  const skipWeekends = settings.skipWeekends === true;
-  const dailyOn = (ds) => (skipWeekends && isWeekend(ds) ? 0 : daily);
+  const activeDays = dailyDaysOf(settings);
+  const dailyOn = (ds) => (activeDays.includes(parseDate(ds).getDay()) ? daily : 0);
   const { start, base } = carryWindow(settings, todayStr);
 
   const spentBy = new Map();
@@ -132,7 +158,7 @@ export function computeBudget({ settings, expenses, income, todayStr, accounts =
         date: ds,
         spent,
         carried: carry,
-        weekendOff: dailyOn(ds) === 0,
+        offDay: dailyOn(ds) === 0,
         income: incBy.get(ds) || [],
         expenses: expBy.get(ds) || []
       });
@@ -290,7 +316,7 @@ export const nextBillDate = (sub, todayStr) => {
   return ds;
 };
 
-export const paidBeforeTracking = (sub, period) => {
+const paidBeforeTracking = (sub, period) => {
   if (!sub.existing || !isDateStr(sub.since)) return false;
   const day = Math.round(Number(sub.billingDay));
   if (!(day >= 1 && day <= 31)) return sub.since >= period.start && sub.since < period.end;
@@ -301,14 +327,31 @@ export const paidBeforeTracking = (sub, period) => {
   return false;
 };
 
-export const computeMonthlyCash = ({ expenses, income, transfers = [], subscriptions = [], period }) => {
+export const computeMonthlyCash = ({
+  expenses,
+  income,
+  transfers = [],
+  subscriptions = [],
+  period,
+  settings = {},
+  accounts = []
+}) => {
   const inPeriod = (e) => !!e.date && e.date >= period.start && e.date < period.end;
-  const cashExpenses = expenses.filter((e) => inPeriod(e) && isCash(e));
-  const spent = cashExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-  const earned = income.filter((e) => inPeriod(e) && isCash(e)).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-  const moved = transfers.filter(inPeriod).reduce((sum, t) => sum + cashDelta(t), 0);
-  const pending = subscriptions.filter((sub) => !sub.paused && isCash(sub)).reduce((sum, sub) => {
-    const logged = paidBeforeTracking(sub, period) || cashExpenses.some((e) => e.subId === sub.id);
+  const inScope = (e) => inTodayScope(e, settings, accounts);
+  const scopedExpenses = expenses.filter((e) => inPeriod(e) && inScope(e));
+  const spent = scopedExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const earned = income.filter((e) => inPeriod(e) && inScope(e)).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const sideInScope = (id) => inScope({ accountId: id === undefined ? null : id });
+  const transferDelta = (t) => {
+    const from = sideInScope(t.fromId);
+    const to = sideInScope(t.toId);
+    if (from === to) return 0;
+    const amount = Number(t.amount) || 0;
+    return to ? amount : -amount;
+  };
+  const moved = transfers.filter(inPeriod).reduce((sum, t) => sum + transferDelta(t), 0);
+  const pending = subscriptions.filter((sub) => !sub.paused && inScope(sub)).reduce((sum, sub) => {
+    const logged = paidBeforeTracking(sub, period) || scopedExpenses.some((e) => e.subId === sub.id);
     return sum + (logged ? 0 : Number(sub.cost || 0));
   }, 0);
   return { spent, earned, moved, pending };
@@ -369,10 +412,10 @@ export const planDueDate = (plan, i) => {
   return toDateStr(new Date(y, m, Math.min(first.getDate(), daysInMonth(y, m))));
 };
 
-export const loanPaid = (debt) =>
+const loanPaid = (debt) =>
   (Array.isArray(debt.payments) ? debt.payments.reduce((s, p) => s + cents(p.amount), 0) : 0) / 100;
 
-export const loanSchedule = (debt) => {
+const loanSchedule = (debt) => {
   const plan = debt.installment;
   if (!plan) return [];
   const count = Math.max(1, Math.round(Number(plan.count)) || 1);
@@ -466,6 +509,25 @@ export const accountBalance = (account, { expenses = [], income = [], transfers 
     for (const c of g.contributions) {
       if (c.accountId === id) total += c.type === 'withdraw' ? amount(c) : -amount(c);
     }
+  }
+  return Math.round(total * 100) / 100;
+};
+
+export const scopedBalance = ({
+  settings = {},
+  accounts = [],
+  expenses = [],
+  income = [],
+  transfers = [],
+  goals = []
+} = {}) => {
+  let total = 0;
+  if (inTodayScope({ accountId: null }, settings, accounts)) {
+    total += cashBalance({ settings, expenses, income, transfers, goals });
+  }
+  for (const account of accounts) {
+    if (!inTodayScope({ accountId: account.id }, settings, accounts)) continue;
+    total += accountBalance(account, { expenses, income, transfers, goals });
   }
   return Math.round(total * 100) / 100;
 };

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { evalAmountExpr, goalProgress, accountBalance } from '../src/budget.js';
+import { readMigratedStorage } from '../src/logic.js';
 import { buildCsv, parseCsv, sanitizeData } from '../src/sanitize.js';
 
 const todayStr = '2026-12-12';
@@ -114,4 +116,62 @@ test('sanitizeData preserves goal spent status and withdrawal contributions', ()
   assert.equal(clean.goals[0].spent, true);
   assert.equal(clean.goals[0].spentDate, '2026-12-09');
   assert.equal(clean.goals[0].contributions[1].type, 'withdraw');
+});
+
+test('readMigratedStorage prefers current key, migrates legacy key, and handles errors', () => {
+  const store = (init = {}) => {
+    const map = new Map(Object.entries(init));
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, v)
+    };
+  };
+
+  const both = store({ pera_k: 'new', stdynt_k: 'old' });
+  assert.equal(readMigratedStorage(both, 'pera_k', 'stdynt_k'), 'new');
+  assert.equal(both.getItem('pera_k'), 'new');
+
+  const legacyOnly = store({ stdynt_k: 'old' });
+  assert.equal(readMigratedStorage(legacyOnly, 'pera_k', 'stdynt_k'), 'old');
+  assert.equal(legacyOnly.getItem('pera_k'), 'old');
+
+  const empty = store();
+  assert.equal(readMigratedStorage(empty, 'pera_k', 'stdynt_k'), null);
+
+  const broken = {
+    getItem: () => {
+      throw new Error('blocked');
+    }
+  };
+  assert.equal(readMigratedStorage(broken, 'pera_k', 'stdynt_k'), null);
+});
+
+test('parseCsv handles unquoted quotes, negative debits, and invalid vs blank dates', () => {
+  const parsed = parseCsv(
+    [
+      'Date,Category,Amount,Note',
+      '2026-12-01,Food,15,12" pizza',
+      '2026-12-02,Transport,-45.25,Bus card',
+      '12/01/2026,Food,10,Bad slash date',
+      ',Food,12,Blank date defaults'
+    ].join('\n'),
+    { todayStr, defaultCategory: 'Other' }
+  );
+  assert.equal(parsed.dropped, 1);
+  assert.equal(parsed.expenses.length, 3);
+  assert.equal(parsed.expenses[0].note, '12" pizza');
+  assert.equal(parsed.expenses[1].amount, 45.25);
+  assert.equal(parsed.expenses[2].date, todayStr);
+
+  const negIncome = parseCsv('Date,Type,Amount,Note\n2026-12-01,Income,-50,Bad', {
+    todayStr,
+    defaultCategory: 'Other'
+  });
+  assert.equal(negIncome.dropped, 1);
+  assert.equal(negIncome.income.length, 0);
+});
+
+test('App.jsx imports isCash before using it in history filters', () => {
+  const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  assert.match(app, /\bisCash\b[\s\S]*from '\.\/budget\.js'/);
 });
