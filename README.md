@@ -8,6 +8,10 @@ pera answers one question: how much can I spend today. You give it this month's 
 
 [stdynt-czx.vercel.app](https://stdynt-czx.vercel.app). On iPhone, Share then Add to Home Screen. On Android, the menu then Install app. It opens offline after the first visit, and long-pressing the icon gives you Log expense, Accounts and Loans.
 
+pera is built for a phone. Tablets between 640 and 999px get a wider single-column layout, while opening pera in a window 1000px or wider shows a full-screen prompt to open pera on your phone or emulate a phone in your browser's developer tools. Drop under 1000px and the app mounts automatically, then stays open if widened later.
+
+Swipe left or right anywhere in the content area to move between the five money tabs, drag along the floating bottom bar to scrub through tabs and release to jump to one, swipe between months in Categories, and swipe right anywhere in Settings to go back. Swiping an entry right reveals Edit; swiping it left reveals Delete. The row stays open until you tap an action or tap away.
+
 ## A day
 
 Daily budget is $20, $5 carried over from yesterday, so $25 for today. Log a $6.50 lunch and a $5.90 jeepney ride and the card says $12.60 left. Tomorrow that $12.60 joins the pool. Carry over is a switch in Settings; turn it off and each day starts fresh instead.

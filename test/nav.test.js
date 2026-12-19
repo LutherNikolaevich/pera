@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { orderMoneyViews } from '../src/logic.js';
 
 const css = ['../src/index.css', '../src/deferred.css']
   .map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'))
@@ -41,20 +40,4 @@ test('nav layers stack surface below pill below content', () => {
 test('reduced motion fades the pill instead of sliding it', () => {
   assert.match(css, /::view-transition-group\(nav-ink\) \{\s*animation: none !important;/);
   assert.match(css, /::view-transition-new\(nav-ink\) \{\s*animation: sheet-fade-in 140ms ease both !important;/);
-});
-
-test('orderMoneyViews puts today first on desktop', () => {
-  const views = ['categories', 'subs', 'today', 'loans', 'accounts'].map((id) => ({ id }));
-  assert.deepEqual(
-    orderMoneyViews(views, true).map((v) => v.id),
-    ['today', 'categories', 'subs', 'loans', 'accounts']
-  );
-});
-
-test('orderMoneyViews puts today in the middle on mobile', () => {
-  const views = ['categories', 'subs', 'today', 'loans', 'accounts'].map((id) => ({ id }));
-  assert.deepEqual(
-    orderMoneyViews(views, false).map((v) => v.id),
-    ['categories', 'subs', 'today', 'loans', 'accounts']
-  );
 });
