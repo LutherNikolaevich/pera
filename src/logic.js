@@ -101,15 +101,6 @@ export const syncDebtFromEntry = (d, entry) => {
   };
 };
 
-export const orderMoneyViews = (views, wide) => {
-  const today = views.find((v) => v.id === 'today');
-  if (!today) return views;
-  const rest = views.filter((v) => v.id !== 'today');
-  if (wide) return [today, ...rest];
-  const mid = Math.floor(rest.length / 2);
-  return [...rest.slice(0, mid), today, ...rest.slice(mid)];
-};
-
 export const readMigratedStorage = (storage, nextKey, legacyKey) => {
   try {
     const current = storage.getItem(nextKey);

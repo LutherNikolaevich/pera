@@ -29,6 +29,50 @@ export const releaseVelocity = (samples, windowMs = 100) => {
   return ((last.y - first.y) / dt) * 1000;
 };
 
+// Horizontal velocity from samples ({ x, t } in px and ms).
+export const releaseVelocityX = (samples, windowMs = 100) => {
+  if (!samples || samples.length < 2) return 0;
+  const last = samples[samples.length - 1];
+  const cutoff = last.t - windowMs;
+  let first = last;
+  for (let i = samples.length - 2; i >= 0; i--) {
+    if (samples[i].t < cutoff) {
+      if (first === last) first = samples[i];
+      break;
+    }
+    first = samples[i];
+  }
+  const dt = last.t - first.t;
+  if (dt <= 0) return 0;
+  return ((last.x - first.x) / dt) * 1000;
+};
+
+// Decide once which axis a pointer gesture belongs to.
+export const axisLock = (dx, dy, slop = 10) => {
+  if (Math.abs(dx) < slop && Math.abs(dy) < slop) return null;
+  return Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+};
+
+// Whether a horizontal drag should commit or spring back.
+export const swipeIntent = ({ offset, velocity, size, distanceRatio = 0.35, velocityThreshold = 500 }) => {
+  const projected = offset + projectVelocity(velocity);
+  const fling = Math.abs(velocity) >= velocityThreshold && Math.sign(velocity) === Math.sign(offset || velocity);
+  const commit = Math.abs(projected) >= size * distanceRatio || fling;
+  const direction = Math.sign(commit ? projected : offset || velocity);
+  return { commit, direction, projected };
+};
+
+// Shared gate for starting any horizontal swipe or row drag.
+export const swipeGuard = ({
+  primary = true,
+  button = 0,
+  pointers = 1,
+  overlayOpen = false,
+  fieldFocused = false,
+  blockedTarget = false
+} = {}) =>
+  primary && button <= 0 && pointers <= 1 && !overlayOpen && !fieldFocused && !blockedTarget;
+
 export const SPRING_SETTLE = { response: 0.3, damping: 1 };
 export const SPRING_CLOSE = { response: 0.28, damping: 1 };
 

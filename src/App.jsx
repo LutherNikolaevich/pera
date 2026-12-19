@@ -74,6 +74,10 @@ import {
 } from './budget.js';
 import { prefersReducedMotion, useNearViewport, useWindowedRows } from './perf.jsx';
 import { useSheetMotion } from './useSheetMotion.js';
+import { axisLock, releaseVelocityX, swipeIntent, stepSpring, isSpringAtRest, SPRING_SETTLE } from './gesture.js';
+import { SWIPE_EDGE_ZONE, swipeStartAllowed, trackPointers } from './swipe.js';
+import { useHorizontalSwipe } from './useHorizontalSwipe.js';
+import { useNavScrub } from './useNavScrub.js';
 import {
   has,
   round2,
@@ -83,7 +87,6 @@ import {
   restoreAccount,
   applyEntryChange,
   syncDebtFromEntry,
-  orderMoneyViews,
   readMigratedStorage
 } from './logic.js';
 import { ConsentCard } from './ConsentBanner.jsx';
@@ -188,7 +191,7 @@ const DEFAULT_CATEGORIES = [
 const UPDATE_WAIT_MS = 20000;
 const LOAN_CATEGORY_ID = 'cat-loan';
 const SUB_CATEGORY_ID = 'cat-subscription';
-const ROW_SWIPE_THRESHOLD = 64;
+const ROW_ACTION_WIDTH = 84;
 const ROW_LONG_PRESS_MS = 500;
 const ROW_LONG_PRESS_SLOP = 8;
 const ROW_AXIS_SLOP = 10;
@@ -299,22 +302,6 @@ const ordinal = (n) => {
 
 const shortDay = (ds) => parseDate(ds).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
-const serviceInitials = (name) => {
-  const words = String(name || '')
-    .replace(/[^\p{L}\p{N} ]/gu, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (words.length === 0) return '•';
-  return (words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[1][0]).toUpperCase();
-};
-
-const logoHue = (name) => {
-  let h = 0;
-  for (const ch of String(name || '')) h = (h * 31 + (ch.codePointAt(0) || 0)) % 360;
-  return h;
-};
-
 const INCOME_FILTER = '\u0000income';
 
 const rejectField = (input, message) => {
@@ -358,16 +345,13 @@ const TREND_FILL_SHARE = 72;
 const compactAmount = (n) => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 
 const MONEY_VIEWS = [
-  { id: 'today', label: 'Today', Icon: CalendarDays },
   { id: 'categories', label: 'Categories', Icon: ChartPie },
   { id: 'subs', label: 'Subs', Icon: Repeat },
+  { id: 'today', label: 'Today', Icon: CalendarDays },
   { id: 'loans', label: 'Loans', Icon: HandCoins },
   { id: 'accounts', label: 'Accounts', Icon: Wallet }
 ];
-const DESKTOP_MONEY_VIEWS = orderMoneyViews(MONEY_VIEWS, true);
-const MOBILE_MONEY_VIEWS = orderMoneyViews(MONEY_VIEWS, false);
-
-const VIEWS = [...MONEY_VIEWS.map((v) => v.id), 'settings'];
+const NAV_VIEWS = [...MONEY_VIEWS.map((v) => v.id), 'settings'];
 const ADD_FORMS = {
   today: ['expense', 'Log expense'],
   subs: ['add-subs', 'Add subscription'],
@@ -387,7 +371,7 @@ const ADD_SHEET_LABELS = {
 };
 const readRoute = () => {
   const h = window.location.hash.replace(/^#\/?/, '');
-  return VIEWS.includes(h) ? h : 'today';
+  return NAV_VIEWS.includes(h) ? h : 'today';
 };
 
 const buzz = (ms = 8) => {
@@ -429,37 +413,6 @@ const readUiPrefs = () => {
 };
 
 const lastUiPrefs = readUiPrefs();
-
-const isPhoneLayout = () => typeof window !== 'undefined' && window.matchMedia?.('(max-width: 639px)').matches;
-const isFinePointer = () =>
-  typeof window !== 'undefined' && window.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
-
-// On wide screens a dialog scales from the control that opened it.
-const dialogOrigin = () => {
-  if (typeof window === 'undefined' || !window.matchMedia?.('(min-width: 640px)').matches) return null;
-  const active = document.activeElement;
-  let rect =
-    active && active !== document.body && typeof active.getBoundingClientRect === 'function'
-      ? active.getBoundingClientRect()
-      : null;
-  if (!rect || (!rect.width && !rect.height)) rect = document.querySelector('.fab')?.getBoundingClientRect() ?? null;
-  if (!rect || (!rect.width && !rect.height)) return null;
-  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-};
-
-const applyDialogOrigin = (el, point) => {
-  if (!el) return;
-  if (!point) {
-    el.style.transformOrigin = '';
-    return;
-  }
-  // The sheet is centred in the viewport on wide screens (margin: auto).
-  const left = (window.innerWidth - el.offsetWidth) / 2;
-  const top = (window.innerHeight - el.offsetHeight) / 2;
-  const ox = Math.min(Math.max(point.x - left, 0), el.offsetWidth);
-  const oy = Math.min(Math.max(point.y - top, 0), el.offsetHeight);
-  el.style.transformOrigin = `${ox}px ${oy}px`;
-};
 
 const runViewTransition = (kind, commit) => {
   if (typeof document === 'undefined' || !document.startViewTransition) {
@@ -528,40 +481,6 @@ function Fold({ id, label, open, onToggle, summary, className = '' }) {
     </button>
   );
 }
-
-const useMediaMatch = (query) => {
-  const [match, setMatch] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(query).matches);
-  useEffect(() => {
-    const mql = window.matchMedia?.(query);
-    if (!mql) return undefined;
-    const onChange = () => setMatch(mql.matches);
-    onChange();
-    mql.addEventListener('change', onChange);
-    return () => mql.removeEventListener('change', onChange);
-  }, [query]);
-  return match;
-};
-
-const useWideScreen = () => useMediaMatch('(min-width: 1000px)');
-
-const useFoldOffset = (el) => {
-  useEffect(() => {
-    if (!el) return undefined;
-    const apply = () => {
-      el.style.setProperty('--fold-top', `${Math.round(el.getBoundingClientRect().top + window.scrollY)}px`);
-    };
-    const frame = requestAnimationFrame(apply);
-    window.addEventListener('resize', apply);
-    const observer = new ResizeObserver(apply);
-    observer.observe(el);
-    observer.observe(document.body);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('resize', apply);
-      observer.disconnect();
-    };
-  }, [el]);
-};
 
 const STAMP_MAX_CHARS = 13;
 
@@ -666,42 +585,6 @@ const Mark = ({ dir }) => (
     {dir === 'out' ? '→' : dir === 'in' ? '←' : dir > 0 ? '▲' : '▼'}
   </span>
 );
-
-function ScrollRail({ target }) {
-  const [rail, setRail] = useState(null);
-  useEffect(() => {
-    const el = target;
-    if (!el) return undefined;
-    const update = () => {
-      if (el.offsetWidth - el.clientWidth > 0) {
-        setRail(null);
-        return;
-      }
-      const max = el.scrollHeight - el.clientHeight;
-      if (max <= 1) {
-        setRail(null);
-        return;
-      }
-      const height = Math.max(14, Math.round((el.clientHeight / el.scrollHeight) * 100));
-      const top = Math.round((el.scrollTop / max) * (100 - height));
-      setRail({ height, top });
-    };
-    update();
-    el.addEventListener('scroll', update, { passive: true });
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-    ro?.observe(el);
-    return () => {
-      el.removeEventListener('scroll', update);
-      ro?.disconnect();
-    };
-  }, [target]);
-  if (!rail) return null;
-  return (
-    <span className="scroll-rail" aria-hidden="true">
-      <span className="scroll-thumb" style={{ height: `${rail.height}%`, top: `${rail.top}%` }} />
-    </span>
-  );
-}
 
 const PLAN_FREQUENCY_LABELS = { weekly: 'Weekly', biweekly: 'Every 2 weeks', monthly: 'Monthly', custom: 'Custom' };
 
@@ -840,6 +723,7 @@ export default function App() {
   const navIdxRef = useRef(0);
   const scrollMemoRef = useRef({});
   const leavingRef = useRef(false);
+  const pendingVtRef = useRef('nav');
   const [stampKey, setStampKey] = useState(0);
   const [sheetClosing, setSheetClosing] = useState(false);
   const addSheetRef = useRef(null);
@@ -855,37 +739,31 @@ export default function App() {
   const [noticeIsError, setNoticeIsError] = useState(false);
   const [pickedCat, setPickedCat] = useState(null);
   const [periodOffset, setPeriodOffset] = useState(0);
-  const [subMenu, setSubMenu] = useState(null);
   const [rowMenu, setRowMenu] = useState(null);
   const rowMenuRef = useRef(null);
   const rowMenuRowRef = useRef(null);
   const rowGestureRef = useRef(null);
   const rowPressTimerRef = useRef(null);
   const rowSuppressClickRef = useRef(false);
+  const [openRow, setOpenRow] = useState(null);
+  const openRowRef = useRef(null);
+  const openRowElRef = useRef(null);
+  const rowSpringRef = useRef(null);
   useEffect(() => {
     if (view !== 'categories') setPeriodOffset(0);
     if (view !== 'loans') setRowEdit((r) => (r?.list === 'debts' ? null : r));
     setFabOpen(false);
-    setSubMenu(null);
     clearRowPress();
     closeRowMenu({ focus: false });
+    if (rowSpringRef.current) {
+      cancelAnimationFrame(rowSpringRef.current.raf);
+      rowSpringRef.current = null;
+    }
+    openRowRef.current = null;
+    openRowElRef.current = null;
+    setOpenRow(null);
   }, [view]);
 
-  useEffect(() => {
-    if (!subMenu) return;
-    const onDown = (e) => {
-      if (!e.target.closest?.('.subs-actions, .subs-menu')) setSubMenu(null);
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') setSubMenu(null);
-    };
-    document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [subMenu]);
   const [hoverCat, setHoverCat] = useState(null);
   const [focusCat, setFocusCat] = useState(null);
   const sheetRef = useRef(null);
@@ -905,13 +783,13 @@ export default function App() {
     }
   };
   const sheetMotion = useSheetMotion(sheetRef, setSheetClosing, {
-    canDrag: isPhoneLayout,
+    canDrag: () => true,
     reducedMotion: prefersReducedMotion,
     onGrab: cancelSheetFocus,
     haptic: () => buzz(8)
   });
   const addSheetMotion = useSheetMotion(addSheetRef, setAddSheetClosing, {
-    canDrag: isPhoneLayout,
+    canDrag: () => true,
     reducedMotion: prefersReducedMotion,
     onGrab: cancelAddSheetFocus
   });
@@ -936,14 +814,7 @@ export default function App() {
   const [historyNearRef, historyNear] = useNearViewport();
   const [trendNearRef, trendNear] = useNearViewport();
 
-  const [subsScrollEl, setSubsScrollEl] = useState(null);
-  const [historyScrollEl, setHistoryScrollEl] = useState(null);
-
-  useFoldOffset(historyScrollEl);
-
-  const tableLayout = useMediaMatch('(min-width: 1280px)');
-  const wide = useWideScreen();
-  const navViews = wide ? DESKTOP_MONEY_VIEWS : MOBILE_MONEY_VIEWS;
+  const navViews = MONEY_VIEWS;
   const navViewsRef = useRef(navViews);
   navViewsRef.current = navViews;
 
@@ -961,15 +832,14 @@ export default function App() {
   const [rowEdit, setRowEdit] = useState(null);
   const [acctMenu, setAcctMenu] = useState(null);
   const [loanFilter, setLoanFilter] = useState(lastUiPrefs.loanFilter || 'all');
-  const [subSort, setSubSort] = useState(lastUiPrefs.subSort || { key: 'next', dir: 'asc' });
   const [subTotalMode, setSubTotalMode] = useState(lastUiPrefs.subTotalMode || 'mo');
 
   useEffect(() => {
     try {
-      localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ loanFilter, subSort, subTotalMode }));
+      localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ loanFilter, subTotalMode }));
     } catch {
     }
-  }, [loanFilter, subSort, subTotalMode]);
+  }, [loanFilter, subTotalMode]);
 
   useEffect(() => {
     if (!acctMenu) return undefined;
@@ -1214,6 +1084,8 @@ export default function App() {
       syncNavIdx();
       const next = readRoute();
       const cur = viewRef.current;
+      const kind = pendingVtRef.current;
+      pendingVtRef.current = 'nav';
       if (cur === next) return;
       viewRef.current = next;
       scrollMemoRef.current[cur] = window.scrollY;
@@ -1226,7 +1098,7 @@ export default function App() {
         });
         window.scrollTo({ top: next === 'settings' ? 0 : scrollMemoRef.current[next] || 0 });
       };
-      runViewTransition('nav', commit);
+      runViewTransition(kind, commit);
     };
     const onPop = () => {
       if (!leavingRef.current) return;
@@ -1270,7 +1142,16 @@ export default function App() {
 
   const go = (next) => {
     if (next === view) return;
+    pendingVtRef.current = 'nav';
     window.location.hash = `/${next}`;
+  };
+
+  const swipeTo = (dir) => {
+    const idx = MONEY_VIEWS.findIndex((v) => v.id === viewRef.current);
+    const next = MONEY_VIEWS[idx - dir];
+    if (!next) return;
+    pendingVtRef.current = 'swipe';
+    window.location.hash = `/${next.id}`;
   };
 
   const syncNavIdx = () => {
@@ -1302,6 +1183,15 @@ export default function App() {
     e.preventDefault();
     window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
   };
+
+  const navScrub = useNavScrub({
+    count: navViews.length,
+    activeIndex: navViews.findIndex((v) => v.id === view),
+    onCommit: (index) => {
+      const next = navViews[index];
+      if (next) go(next.id);
+    }
+  });
 
   const onBackClick = (e) => {
     e.preventDefault();
@@ -1511,31 +1401,6 @@ export default function App() {
   const activeSubs = data.subscriptions.filter((sub) => !sub.paused);
   const subsMonthly = activeSubs.reduce((s, sub) => s + Number(sub.cost || 0), 0);
   const subsAnnual = round2(subsMonthly * 12);
-  const subRows = data.subscriptions.map((sub) => {
-    const next = nextBillDate(sub, todayStr);
-    return { sub, next, days: next ? daysBetween(todayStr, next) : null };
-  });
-  const subSorters = {
-    service: (r) => r.sub.name.toLowerCase(),
-    day: (r) => Math.round(Number(r.sub.billingDay)) || 99,
-    next: (r) => r.next || '9999-12-31',
-    account: (r) => (accountLabel(r.sub.accountId) || 'Cash').toLowerCase(),
-    monthly: (r) => Number(r.sub.cost) || 0,
-    annual: (r) => (Number(r.sub.cost) || 0) * 12
-  };
-  const subSorted = [...subRows].sort((a, b) => {
-    const av = subSorters[subSort.key](a);
-    const bv = subSorters[subSort.key](b);
-    const cmp = typeof av === 'string' ? av.localeCompare(bv) : av - bv;
-    return (subSort.dir === 'asc' ? cmp : -cmp) || a.sub.name.localeCompare(b.sub.name);
-  });
-  const toggleSubSort = (key) =>
-    setSubSort((s) => ({ key, dir: s.key === key && s.dir === 'asc' ? 'desc' : 'asc' }));
-  const nextSub = subRows.filter((r) => r.next).sort((a, b) => a.next.localeCompare(b.next))[0];
-  const editingSub =
-    rowEdit?.list === 'subscriptions' ? data.subscriptions.find((s) => s.id === rowEdit.id) || null : null;
-  const billInLabel = (days) =>
-    days === 0 ? 'Due today' : days === 1 ? 'Tomorrow' : `In ${days} days`;
   const {
     spent: spentMonthlyExpenses,
     earned: incomeMonthly,
@@ -1585,7 +1450,7 @@ export default function App() {
   const pieShown = pieFocus || pieEntries[0]?.[0];
   const pieShownAmt = categoryTotals[pieShown] || 0;
   const pickedExpenses = pieHas(pickedCat) ? viewExpenses.filter((e) => e.category === pickedCat) : [];
-  const goToPeriod = (offset) => {
+  const goToPeriod = (offset, kind = 'nav') => {
     const target = Math.min(0, offset);
     const commit = () => {
       setPeriodOffset(target);
@@ -1594,8 +1459,50 @@ export default function App() {
     };
     if (target === periodOffset) return;
     document.documentElement.dataset.navDir = target >= periodOffset ? 'fwd' : 'back';
-    runViewTransition('nav', commit);
+    runViewTransition(kind, commit);
   };
+
+  const paneSwipe = useHorizontalSwipe({
+    owner: 'pane',
+    // Presses anywhere in the content area start a tab swipe or the Settings
+    // back swipe; only the left edge strip is reserved for the OS back gesture.
+    resolveEl: (e) => e.currentTarget.querySelector('.view-pane'),
+    canStart: (e) => {
+      const current = viewRef.current;
+      if (current !== 'settings' && !MONEY_VIEWS.some((v) => v.id === current)) return false;
+      return e.clientX > SWIPE_EDGE_ZONE;
+    },
+    directionMode: (dir) => {
+      const current = viewRef.current;
+      if (current === 'settings') return dir > 0 ? 'free' : 'none';
+      const idx = MONEY_VIEWS.findIndex((v) => v.id === current);
+      const next = idx - dir;
+      return next >= 0 && next < MONEY_VIEWS.length ? 'free' : 'rubber';
+    },
+    onCommit: (dir) => {
+      if (viewRef.current === 'settings') {
+        if (dir > 0) {
+          pendingVtRef.current = 'swipe';
+          leaveSettings();
+        }
+        return;
+      }
+      swipeTo(dir);
+    }
+  });
+
+  const monthSwipe = useHorizontalSwipe({
+    owner: 'month',
+    enabled: () => viewRef.current === 'categories',
+    directionMode: (dir) => {
+      if (dir > 0) return hasEarlierPeriod ? 'free' : 'rubber';
+      return periodOffset < 0 ? 'free' : 'rubber';
+    },
+    onCommit: (dir) => {
+      if (dir > 0) goToPeriod(periodOffset - 1, 'swipe');
+      else goToPeriod(periodOffset + 1, 'swipe');
+    }
+  });
 
   const usageOf = (name) => data.expenses.filter((e) => e.category === name).length;
 
@@ -1673,9 +1580,6 @@ export default function App() {
   const dayWindow = useWindowedRows(historyDaysShown.length, { resetKey: `d:${historyWindowKey}` });
   const rowWindow = useWindowedRows(historyRowsShown.length, { resetKey: `r:${historyWindowKey}` });
   const dayOpen = (date) => historyFiltered !== dayToggles.has(date);
-  const tableWindow = useWindowedRows(historyDays.length, {
-    resetKey: `t:${historyWindowKey}`
-  });
   const toggleDay = (date) =>
     setDayToggles((s) => {
       const next = new Set(s);
@@ -1683,21 +1587,6 @@ export default function App() {
       else next.add(date);
       return next;
     });
-  const onHistoryRowKey = (e, date) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      toggleDay(date);
-      return;
-    }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const row = e.currentTarget.closest('tbody > tr.ht-row');
-    if (!row) return;
-    const rows = [...row.closest('table').querySelectorAll('tbody > tr.ht-row')];
-    const next = rows[rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)];
-    if (!next) return;
-    e.preventDefault();
-    (next.querySelector('.ht-open') ?? next).focus();
-  };
 
   const lastFriday = lastFridayStr(todayStr);
   const { lastBackup } = data.prefs;
@@ -1816,8 +1705,6 @@ export default function App() {
     setSheetExtraOpen(false);
     setAmountOpsOpen(false);
     cancelSheetFocus();
-    const origin = dialogOrigin();
-    const fine = isFinePointer();
     const focusAmount = () => {
       try {
         amountInputRef.current?.focus({ preventScroll: true });
@@ -1827,14 +1714,10 @@ export default function App() {
     };
     sheetMotion.reset();
     if (!sheetRef.current?.open) sheetRef.current?.showModal();
-    applyDialogOrigin(sheetRef.current, origin);
-    if (fine) focusAmount();
-    else {
-      sheetFocusTimerRef.current = setTimeout(() => {
-        sheetFocusTimerRef.current = 0;
-        if (sheetRef.current?.open && !sheetMotion.isInteracting()) focusAmount();
-      }, 340);
-    }
+    sheetFocusTimerRef.current = setTimeout(() => {
+      sheetFocusTimerRef.current = 0;
+      if (sheetRef.current?.open && !sheetMotion.isInteracting()) focusAmount();
+    }, 340);
     requestAnimationFrame(() => {
       const form = sheetRef.current?.querySelector('form');
       if (!form) return;
@@ -1864,7 +1747,6 @@ export default function App() {
       }
       const recentRow = sheetRef.current?.querySelector('.recent-row');
       if (recentRow) recentRow.scrollLeft = 0;
-      if (fine) focusAmount();
     });
   };
 
@@ -1889,11 +1771,8 @@ export default function App() {
     setAddSheetKind(kind);
     setAddSheetClosing(false);
     cancelAddSheetFocus();
-    const origin = dialogOrigin();
-    const fine = isFinePointer();
     addSheetMotion.reset();
     if (!addSheetRef.current?.open) addSheetRef.current?.showModal();
-    applyDialogOrigin(addSheetRef.current, origin);
     requestAnimationFrame(() => {
       const form = addSheetRef.current?.querySelector('form');
       form?.reset();
@@ -1918,13 +1797,10 @@ export default function App() {
           target.focus();
         }
       };
-      if (fine) focusTarget();
-      else {
-        addSheetFocusTimerRef.current = setTimeout(() => {
-          addSheetFocusTimerRef.current = 0;
-          if (addSheetRef.current?.open && target.isConnected && !addSheetMotion.isInteracting()) focusTarget();
-        }, 340);
-      }
+      addSheetFocusTimerRef.current = setTimeout(() => {
+        addSheetFocusTimerRef.current = 0;
+        if (addSheetRef.current?.open && target.isConnected && !addSheetMotion.isInteracting()) focusTarget();
+      }, 340);
     });
   };
   const closeAddSheet = () => {
@@ -2141,14 +2017,126 @@ export default function App() {
     rowPressTimerRef.current = null;
   };
 
-  const resetRowGestureVisual = (row) => {
-    row.classList.remove('is-dragging');
-    row.style.removeProperty('--row-swipe');
-    row.style.removeProperty('--row-hint-opacity');
-  };
-
   const suppressRowClick = () => {
     rowSuppressClickRef.current = true;
+  };
+
+  const setOpenRowBoth = (next) => {
+    openRowRef.current = next;
+    setOpenRow(next);
+  };
+
+  const clearRowInline = (row) => {
+    if (!row) return;
+    row.classList.remove('is-dragging');
+    row.classList.remove('is-settling');
+    row.style.removeProperty('--row-swipe');
+    row.style.removeProperty('--row-edit-opacity');
+    row.style.removeProperty('--row-delete-opacity');
+  };
+
+  const setRowVisual = (row, x) => {
+    row.style.setProperty('--row-swipe', `${Math.round(x * 100) / 100}px`);
+    row.style.setProperty('--row-edit-opacity', String(Math.max(0, Math.min(1, x / ROW_ACTION_WIDTH))));
+    row.style.setProperty('--row-delete-opacity', String(Math.max(0, Math.min(1, -x / ROW_ACTION_WIDTH))));
+  };
+
+  const rowShiftOf = (row, side) => {
+    const raw = parseFloat(row?.style.getPropertyValue('--row-swipe') || '');
+    if (Number.isFinite(raw)) return raw;
+    return side === 'edit' ? ROW_ACTION_WIDTH : side === 'delete' ? -ROW_ACTION_WIDTH : 0;
+  };
+
+  const stopRowSpring = (keepRow) => {
+    const current = rowSpringRef.current;
+    if (!current) return;
+    cancelAnimationFrame(current.raf);
+    rowSpringRef.current = null;
+    if (current.row !== keepRow) clearRowInline(current.row);
+  };
+
+  const springRow = (row, from, to, velocity, done) => {
+    stopRowSpring(row);
+    const token = { row, raf: 0 };
+    rowSpringRef.current = token;
+    row.classList.add('is-settling');
+    let x = from;
+    let v = velocity;
+    let prev = performance.now();
+    const finish = () => {
+      if (rowSpringRef.current !== token) return;
+      rowSpringRef.current = null;
+      setRowVisual(row, to);
+      done?.();
+    };
+    const tick = (now) => {
+      if (rowSpringRef.current !== token) return;
+      const dt = Math.min(0.05, Math.max(0, (now - prev) / 1000));
+      prev = now;
+      const next = stepSpring({ x, v, target: to }, dt, SPRING_SETTLE);
+      x = next.x;
+      v = next.v;
+      setRowVisual(row, x);
+      if (isSpringAtRest({ x, v, target: to })) {
+        finish();
+        return;
+      }
+      token.raf = requestAnimationFrame(tick);
+    };
+    token.raf = requestAnimationFrame(tick);
+  };
+
+  const closeRow = ({ animate = true } = {}) => {
+    const current = openRowRef.current;
+    if (!current) return;
+    const row = openRowElRef.current;
+    const from = row ? rowShiftOf(row, current.side) : 0;
+    openRowRef.current = null;
+    openRowElRef.current = null;
+    setOpenRow(null);
+    if (!row || !row.isConnected) return;
+    if (!animate || prefersReducedMotion() || Math.abs(from) < 0.5) {
+      stopRowSpring(row);
+      clearRowInline(row);
+      return;
+    }
+    stopRowSpring(row);
+    setRowVisual(row, from);
+    row.classList.remove('is-dragging');
+    springRow(row, from, 0, 0, () => clearRowInline(row));
+  };
+
+  const showRowSide = (exp, row, side, from, velocity) => {
+    const target = side === 'edit' ? ROW_ACTION_WIDTH : -ROW_ACTION_WIDTH;
+    if (openRowRef.current && openRowRef.current.id !== exp.id) closeRow({ animate: false });
+    openRowElRef.current = row;
+    setOpenRowBoth({ id: exp.id, side });
+    setRowVisual(row, from);
+    row.classList.remove('is-dragging');
+    if (prefersReducedMotion()) {
+      clearRowInline(row);
+      return;
+    }
+    springRow(row, from, target, velocity, () => clearRowInline(row));
+  };
+
+  const activateRow = (exp) => {
+    if (openRowRef.current?.id === exp.id) {
+      closeRow();
+      return;
+    }
+    if (openRowRef.current) closeRow({ animate: false });
+    openSheet(exp);
+  };
+
+  const editRowAction = (exp) => {
+    closeRow({ animate: false });
+    openSheet(exp);
+  };
+
+  const deleteRowAction = (exp) => {
+    closeRow({ animate: false });
+    deleteExpense(exp);
   };
 
   const openRowMenu = (exp, row) => {
@@ -2178,12 +2166,21 @@ export default function App() {
   };
 
   const startRowGesture = (exp, e) => {
-    if (!e.isPrimary || e.button !== 0) return;
     rowSuppressClickRef.current = false;
-    if (e.target.closest?.('.row-del')) return;
+    const interactive = e.target.closest?.('button, a, input, textarea, select, label');
+    const blocked =
+      !!e.target.closest?.('.row-quick, .row-edit, .row-del, .row-hint') ||
+      (!!interactive && !interactive.classList.contains('row-open'));
+    if (!swipeStartAllowed(e, { owner: 'row', blockedTarget: blocked })) return;
     clearRowPress();
-    if (rowGestureRef.current) resetRowGestureVisual(rowGestureRef.current.row);
     const row = e.currentTarget;
+    if (rowGestureRef.current) {
+      clearRowInline(rowGestureRef.current.row);
+      rowGestureRef.current = null;
+    }
+    const openSide = openRowRef.current?.id === exp.id ? openRowRef.current.side : null;
+    stopRowSpring(row);
+    const base = openSide ? rowShiftOf(row, openSide) : 0;
     const gesture = {
       exp,
       row,
@@ -2191,7 +2188,10 @@ export default function App() {
       startX: e.clientX,
       startY: e.clientY,
       axis: null,
-      shift: 0,
+      shift: base,
+      baseShift: base,
+      baseSide: openSide,
+      samples: [{ x: e.clientX, t: performance.now() }],
       longPress: false
     };
     rowGestureRef.current = gesture;
@@ -2200,6 +2200,7 @@ export default function App() {
       if (rowGestureRef.current !== gesture || gesture.axis) return;
       gesture.longPress = true;
       suppressRowClick();
+      if (openRowRef.current?.id === exp.id) closeRow({ animate: false });
       openRowMenu(exp, row);
     }, ROW_LONG_PRESS_MS);
   };
@@ -2211,20 +2212,69 @@ export default function App() {
     const dy = e.clientY - gesture.startY;
     if (Math.abs(dx) >= ROW_LONG_PRESS_SLOP || Math.abs(dy) >= ROW_LONG_PRESS_SLOP) clearRowPress();
     if (!gesture.axis) {
-      if (Math.abs(dx) < ROW_AXIS_SLOP && Math.abs(dy) < ROW_AXIS_SLOP) return;
-      if (Math.abs(dy) > Math.abs(dx)) {
+      const nextAxis = axisLock(dx, dy, ROW_AXIS_SLOP);
+      if (!nextAxis) return;
+      if (nextAxis === 'y') {
         gesture.axis = 'y';
         return;
       }
       gesture.axis = 'x';
       gesture.row.classList.add('is-dragging');
-      gesture.row.setPointerCapture?.(gesture.pointerId);
+      try {
+        gesture.row.setPointerCapture?.(gesture.pointerId);
+      } catch {
+        // Best effort.
+      }
     }
     if (gesture.axis !== 'x') return;
-    e.preventDefault();
-    gesture.shift = Math.max(-ROW_SWIPE_LIMIT, Math.min(ROW_SWIPE_LIMIT, dx));
-    gesture.row.style.setProperty('--row-swipe', `${gesture.shift}px`);
-    gesture.row.style.setProperty('--row-hint-opacity', String(Math.min(1, Math.abs(gesture.shift) / ROW_SWIPE_THRESHOLD)));
+    if (e.cancelable) e.preventDefault();
+    const shift = Math.max(-ROW_SWIPE_LIMIT, Math.min(ROW_SWIPE_LIMIT, gesture.baseShift + dx));
+    gesture.shift = shift;
+    const t = performance.now();
+    gesture.samples.push({ x: e.clientX, t });
+    while (gesture.samples.length > 2 && t - gesture.samples[0].t > 160) gesture.samples.shift();
+    if (!prefersReducedMotion()) setRowVisual(gesture.row, shift);
+  };
+
+  const settleRowGesture = (gesture, cancelled) => {
+    const row = gesture.row;
+    if (gesture.axis !== 'x') {
+      if (gesture.baseSide) clearRowInline(row);
+      return;
+    }
+    if (cancelled) {
+      const target = gesture.baseSide === 'edit' ? ROW_ACTION_WIDTH : gesture.baseSide === 'delete' ? -ROW_ACTION_WIDTH : 0;
+      if (prefersReducedMotion()) {
+        clearRowInline(row);
+        return;
+      }
+      setRowVisual(row, gesture.shift);
+      springRow(row, gesture.shift, target, 0, () => clearRowInline(row));
+      return;
+    }
+    const velocity = releaseVelocityX(gesture.samples);
+    const intent = swipeIntent({
+      offset: gesture.shift,
+      velocity,
+      size: ROW_ACTION_WIDTH,
+      distanceRatio: 0.42,
+      velocityThreshold: 400
+    });
+    const side = intent.commit ? (intent.direction > 0 ? 'edit' : 'delete') : null;
+    if (side) {
+      showRowSide(gesture.exp, row, side, gesture.shift, velocity);
+      return;
+    }
+    if (openRowRef.current?.id === gesture.exp.id) {
+      closeRow();
+      return;
+    }
+    if (prefersReducedMotion() || Math.abs(gesture.shift) < 0.5) {
+      clearRowInline(row);
+      return;
+    }
+    setRowVisual(row, gesture.shift);
+    springRow(row, gesture.shift, 0, velocity, () => clearRowInline(row));
   };
 
   const endRowGesture = (e) => {
@@ -2232,13 +2282,20 @@ export default function App() {
     if (!gesture || gesture.pointerId !== e.pointerId) return;
     clearRowPress();
     rowGestureRef.current = null;
-    resetRowGestureVisual(gesture.row);
+    try {
+      gesture.row.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Best effort.
+    }
     if (gesture.longPress) return;
-    if (gesture.axis !== 'x' || Math.abs(gesture.shift) < ROW_SWIPE_THRESHOLD) return;
-    e.preventDefault();
+    gesture.row.classList.remove('is-dragging');
+    if (gesture.axis !== 'x') return;
+    const t = performance.now();
+    gesture.samples.push({ x: e.clientX, t });
+    while (gesture.samples.length > 2 && t - gesture.samples[0].t > 160) gesture.samples.shift();
+    if (e.cancelable) e.preventDefault();
     suppressRowClick();
-    if (gesture.shift > 0) openSheet(gesture.exp);
-    else deleteExpense(gesture.exp);
+    settleRowGesture(gesture, false);
   };
 
   const cancelRowGesture = (e) => {
@@ -2246,7 +2303,14 @@ export default function App() {
     if (!gesture || gesture.pointerId !== e.pointerId) return;
     clearRowPress();
     rowGestureRef.current = null;
-    resetRowGestureVisual(gesture.row);
+    try {
+      gesture.row.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Best effort.
+    }
+    gesture.row.classList.remove('is-dragging');
+    if (gesture.longPress) return;
+    settleRowGesture(gesture, true);
   };
 
   const rowClickCapture = (e) => {
@@ -2269,6 +2333,25 @@ export default function App() {
       openRowMenu(exp, e.currentTarget);
     }
   });
+
+  useEffect(() => {
+    if (!openRow) return undefined;
+    const onOutside = (e) => {
+      const current = openRowRef.current;
+      if (!current) return;
+      const row = openRowElRef.current;
+      if (!row?.isConnected) {
+        openRowRef.current = null;
+        openRowElRef.current = null;
+        setOpenRow(null);
+        return;
+      }
+      if (row.contains(e.target)) return;
+      closeRow();
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    return () => document.removeEventListener('pointerdown', onOutside, true);
+  }, [openRow]);
 
   useEffect(() => {
     if (!rowMenu) return undefined;
@@ -2295,7 +2378,26 @@ export default function App() {
     };
   }, [rowMenu]);
 
-  useEffect(() => () => clearRowPress(), []);
+  useEffect(() => {
+    const untrack = trackPointers(() => {
+      const gesture = rowGestureRef.current;
+      if (!gesture) return;
+      clearRowPress();
+      rowGestureRef.current = null;
+      gesture.row.classList.remove('is-dragging');
+      suppressRowClick();
+      settleRowGesture(gesture, true);
+    });
+    return () => {
+      untrack();
+      clearRowPress();
+      if (rowSpringRef.current) {
+        cancelAnimationFrame(rowSpringRef.current.raf);
+        clearRowInline(rowSpringRef.current.row);
+        rowSpringRef.current = null;
+      }
+    };
+  }, []);
 
   const entryLabel = (exp) => exp.note || (exp.kind === 'income' ? 'Income' : exp.category);
   const entryAmount = (exp) => (exp.kind === 'income' ? `+${fmt(exp.amount)}` : fmt(exp.amount));
@@ -2310,14 +2412,46 @@ export default function App() {
     const meta = [exp.note ? (isIncome ? 'Income' : exp.category) : '', accountLabel(exp.accountId), stamp]
       .filter(Boolean)
       .join(' · ');
+    const openSide = openRow?.id === exp.id ? openRow.side : null;
     return (
-      <li key={exp.id} className="list-row row-gesture" data-row={exp.id} data-vindex={vindex} {...rowGestureProps(exp)}>
-        <span className="row-hint row-hint-edit" aria-hidden="true">Edit</span>
-        <span className="row-hint row-hint-delete" aria-hidden="true">Delete</span>
+      <li
+        key={exp.id}
+        className={`list-row row-gesture${openSide ? ` is-open-${openSide}` : ''}`}
+        data-row={exp.id}
+        data-vindex={vindex}
+        data-swipe-owner="row"
+        {...rowGestureProps(exp)}
+      >
+        <button
+          type="button"
+          className="row-quick row-edit"
+          tabIndex={openSide === 'edit' ? 0 : -1}
+          aria-hidden={openSide !== 'edit'}
+          onClick={(e) => {
+            e.stopPropagation();
+            editRowAction(exp);
+          }}
+          aria-label={`Edit ${entryLabel(exp)}, ${entryAmount(exp)}`}
+        >
+          Edit
+        </button>
+        <button
+          type="button"
+          className="row-del row-quick"
+          tabIndex={openSide === 'delete' ? 0 : -1}
+          aria-hidden={openSide !== 'delete'}
+          onClick={(e) => {
+            e.stopPropagation();
+            deleteRowAction(exp);
+          }}
+          aria-label={`Delete ${entryLabel(exp)}, ${entryAmount(exp)}`}
+        >
+          Delete
+        </button>
         <button
           type="button"
           className="row-open"
-          onClick={() => openSheet(exp)}
+          onClick={() => activateRow(exp)}
           aria-label={`Edit ${entryLabel(exp)}, ${entryAmount(exp)}`}
         >
           <span
@@ -2329,49 +2463,6 @@ export default function App() {
             {meta && <small>{meta}</small>}
           </span>
           <span className="num amt">{isIncome && <Mark dir={1} />}{fmt(exp.amount)}</span>
-        </button>
-        <button
-          className="row-del"
-          onClick={() => deleteExpense(exp)}
-          aria-label={`Delete ${entryLabel(exp)}, ${entryAmount(exp)}`}
-        >
-          <X size={16} strokeWidth={2.25} />
-        </button>
-      </li>
-    );
-  };
-
-  const renderHistoryEntry = (exp) => {
-    const isIncome = exp.kind === 'income';
-    const meta = [exp.note ? (isIncome ? 'Income' : exp.category) : '', accountLabel(exp.accountId), parseEntryClock(exp)]
-      .filter(Boolean)
-      .join(' · ');
-    return (
-      <li key={exp.id} className="list-row ht-entry row-gesture" data-row={exp.id} {...rowGestureProps(exp)}>
-        <span className="row-hint row-hint-edit" aria-hidden="true">Edit</span>
-        <span className="row-hint row-hint-delete" aria-hidden="true">Delete</span>
-        <button
-          type="button"
-          className="row-open"
-          onClick={() => openSheet(exp)}
-          aria-label={`Edit ${entryLabel(exp)}, ${entryAmount(exp)}`}
-        >
-          <span
-            className={`cat-dot ${isIncome ? 'income-dot' : ''}`}
-            style={isIncome ? undefined : { background: colorOf(exp.category) }}
-          />
-          <span className="list-main">
-            <span>{entryLabel(exp)}</span>
-            {meta && <small>{meta}</small>}
-          </span>
-          <span className={`num amt ${isIncome ? 'day-in' : ''}`}>{entryAmount(exp)}</span>
-        </button>
-        <button
-          className="row-del"
-          onClick={() => deleteExpense(exp)}
-          aria-label={`Delete ${entryLabel(exp)}, ${entryAmount(exp)}`}
-        >
-          <X size={16} strokeWidth={2.25} />
         </button>
       </li>
     );
@@ -2577,7 +2668,6 @@ export default function App() {
     const after = pausing
       ? { ...sub, paused: true }
       : { ...sub, paused: false, lastLogged: todayStr };
-    setSubMenu(null);
     replaceWithUndo(
       'subscriptions',
       sub,
@@ -2611,7 +2701,6 @@ export default function App() {
         subscriptions: next.subscriptions.map((s) => (s.id === sub.id ? { ...s, lastLogged: todayStr } : s))
       };
     });
-    setSubMenu(null);
     setStampKey((k) => k + 1);
     flashRow(sub.id);
     flashRow(id);
@@ -4064,7 +4153,7 @@ export default function App() {
 
   const isSettings = view === 'settings';
   const earlierOpen = data.prefs.earlierOpen ?? false;
-  const budgetMoreOpen = data.prefs.budgetMoreOpen ?? wide;
+  const budgetMoreOpen = data.prefs.budgetMoreOpen ?? false;
   const categoriesOpen = data.prefs.categoriesOpen ?? false;
   const historyToolsOpen = data.prefs.historyToolsOpen ?? false;
   const historyToolsOn = historyCat !== '' || historyAcc !== '' || historyPeriod !== 'all' || historySort !== 'date';
@@ -4359,7 +4448,7 @@ export default function App() {
   };
 
   return (
-    <div className={`app view-${view}`}>
+    <div className={`app view-${view}`} {...paneSwipe}>
       <Shell
         view={view}
         isSettings={isSettings}
@@ -4372,6 +4461,7 @@ export default function App() {
         hideDate={view === 'today' && hasDaily}
         moneyViews={navViews}
         onNavClick={onNavClick}
+        navSwipe={navScrub}
         onBackClick={onBackClick}
         backHref={`#/${lastMoneyViewRef.current}`}
         backLabel={`Back to ${MONEY_VIEWS.find((v) => v.id === lastMoneyViewRef.current)?.label || 'Today'}`}
@@ -4458,7 +4548,11 @@ export default function App() {
           )}
         </div>
 
-        <div className={`view-pane pane-${view}`} key={view}>
+        <div
+          className={`view-pane pane-${view}`}
+          key={view}
+          data-swipe-owner="pane"
+        >
           {view === 'today' && (
             <>
               <div className="today-col">
@@ -4548,29 +4642,55 @@ export default function App() {
                     </div>
 
                   <div className="ledger">
-                    {todaysEntries.map((exp) => (
-                      <div key={exp.id} className="ledger-row today-row row-gesture" data-row={exp.id} {...rowGestureProps(exp)}>
-                        <span className="row-hint row-hint-edit" aria-hidden="true">Edit</span>
-                        <span className="row-hint row-hint-delete" aria-hidden="true">Delete</span>
-                        <button
-                          type="button"
-                          className="row-open"
-                          onClick={() => openSheet(exp)}
-                          aria-label={`Edit ${entryLabel(exp)}, ${entryAmount(exp)}`}
+                    {todaysEntries.map((exp) => {
+                      const openSide = openRow?.id === exp.id ? openRow.side : null;
+                      return (
+                        <div
+                          key={exp.id}
+                          className={`ledger-row today-row row-gesture${openSide ? ` is-open-${openSide}` : ''}`}
+                          data-row={exp.id}
+                          data-swipe-owner="row"
+                          {...rowGestureProps(exp)}
                         >
-                          <span className="d">{entryStamp(exp, todayStr)}</span>
-                          <span className="what">{entryLabel(exp)}</span>
-                          <span className={`n ${exp.kind === 'income' ? 'pos' : ''}`}>{exp.kind === 'income' && <Mark dir={1} />}{fmt(exp.amount)}</span>
-                        </button>
-                        <button
-                          className="row-del"
-                          onClick={() => deleteExpense(exp)}
-                          aria-label={`Delete ${entryLabel(exp)}, ${entryAmount(exp)}`}
-                        >
-                          <X size={16} strokeWidth={2.25} />
-                        </button>
-                      </div>
-                    ))}
+                          <button
+                            type="button"
+                            className="row-quick row-edit"
+                            tabIndex={openSide === 'edit' ? 0 : -1}
+                            aria-hidden={openSide !== 'edit'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              editRowAction(exp);
+                            }}
+                            aria-label={`Edit ${entryLabel(exp)}, ${entryAmount(exp)}`}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="row-del row-quick"
+                            tabIndex={openSide === 'delete' ? 0 : -1}
+                            aria-hidden={openSide !== 'delete'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteRowAction(exp);
+                            }}
+                            aria-label={`Delete ${entryLabel(exp)}, ${entryAmount(exp)}`}
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            className="row-open"
+                            onClick={() => activateRow(exp)}
+                            aria-label={`Edit ${entryLabel(exp)}, ${entryAmount(exp)}`}
+                          >
+                            <span className="d">{entryStamp(exp, todayStr)}</span>
+                            <span className="what">{entryLabel(exp)}</span>
+                            <span className={`n ${exp.kind === 'income' ? 'pos' : ''}`}>{exp.kind === 'income' && <Mark dir={1} />}{fmt(exp.amount)}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
                     {dayRows.length > 0 && (
                       <button
                         type="button"
@@ -4738,91 +4858,7 @@ export default function App() {
                         </button>
                       </p>
                     )}
-                    {tableLayout ? (
-                      <div className="scroll-shell">
-                      <div className="history-table-wrap" ref={setHistoryScrollEl} data-scroll-region>
-                        <table className="history-table" ref={tableWindow.setListEl}>
-                          <colgroup>
-                            <col className="ht-col-date" />
-                            <col className="ht-col-in" />
-                            <col className="ht-col-out" />
-                            <col className="ht-col-net" />
-                          </colgroup>
-                          <thead>
-                            <tr>
-                              <th scope="col">Date</th>
-                              <th scope="col" className="ht-num">In ({sym})</th>
-                              <th scope="col" className="ht-num">Out ({sym})</th>
-                              <th scope="col" className="ht-num">Net ({sym})</th>
-                            </tr>
-                          </thead>
-                          {tableWindow.padTop > 0 && (
-                            <tbody className="vpad" aria-hidden="true">
-                              <tr>
-                                <td colSpan={4} style={{ height: tableWindow.padTop }} />
-                              </tr>
-                            </tbody>
-                          )}
-                          {historyDays.slice(tableWindow.start, tableWindow.end).map((day, j) => {
-                            const i = tableWindow.start + j;
-                            const open = dayOpen(day.date);
-                            const net = round2(day.earned - day.spent);
-                            const panelId = `history-table-day-${day.date}`;
-                            return (
-                              <tbody
-                                key={day.date}
-                                id={panelId}
-                                className={`ht-day ${open ? 'is-open' : ''}`}
-                                data-vindex={i}
-                              >
-                                <tr
-                                  className="ht-row"
-                                  onClick={(e) => !e.target.closest('.ht-open') && toggleDay(day.date)}
-                                >
-                                  <td className="ht-date">
-                                    <button
-                                      type="button"
-                                      className="ht-open"
-                                      aria-expanded={open}
-                                      aria-controls={panelId}
-                                      onClick={() => toggleDay(day.date)}
-                                      onKeyDown={(e) => onHistoryRowKey(e, day.date)}
-                                    >
-                                      <ChevronDown className="ht-chev" size={18} strokeWidth={2.25} aria-hidden="true" />
-                                      <span>{historyDayLabel(day.date, todayStr)}</span>
-                                    </button>
-                                  </td>
-                                  <td className="ht-num ht-in">{day.earned > 0 ? formatNumber(day.earned, sym) : '—'}</td>
-                                  <td className="ht-num">{day.spent > 0 ? formatNumber(day.spent, sym) : '—'}</td>
-                                  <td className={`ht-num${net < 0 ? ' ht-neg' : ''}`}>
-                                    {net === 0
-                                      ? formatNumber(0, sym)
-                                      : `${net > 0 ? '+' : '−'}${formatNumber(net, sym)}`}
-                                  </td>
-                                </tr>
-                                {open &&
-                                  day.entries.map((exp) => (
-                                    <tr className="ht-entry-row" key={exp.id}>
-                                      <td colSpan={4}>
-                                        <ul className="day-rows">{renderHistoryEntry(exp)}</ul>
-                                      </td>
-                                    </tr>
-                                  ))}
-                              </tbody>
-                            );
-                          })}
-                          {tableWindow.padBottom > 0 && (
-                            <tbody className="vpad" aria-hidden="true">
-                              <tr>
-                                <td colSpan={4} style={{ height: tableWindow.padBottom }} />
-                              </tr>
-                            </tbody>
-                          )}
-                        </table>
-                      </div>
-                      <ScrollRail target={historyScrollEl} />
-                      </div>
-                    ) : historySort === 'date' ? (
+                    {historySort === 'date' ? (
                       <ul className="list" ref={dayWindow.setListEl}>
                         {dayWindow.padTop > 0 && (
                           <li className="vpad" aria-hidden="true" style={{ height: dayWindow.padTop }} />
@@ -4880,8 +4916,7 @@ export default function App() {
                         )}
                       </ul>
                     )}
-                    {!tableLayout &&
-                      (() => {
+                    {(() => {
                         const [total, step, one, many] =
                           historySort === 'date'
                             ? [historyDays.length, HISTORY_DAYS_STEP, 'day', 'days']
@@ -4935,7 +4970,7 @@ export default function App() {
                 </button>
               </div>
               </div>
-              <div className="cat-scroll-body">
+              <div className="cat-scroll-body" data-swipe-owner="month" {...monthSwipe}>
               {periodOffset === 0 && subsPending > 0 && (
                 <p className="card-note">
                   Plus <span className="num">{fmt(subsPending)}</span> in subscriptions, counted in the month total.
@@ -5185,174 +5220,6 @@ export default function App() {
                 )}
               </section>
 
-              <section className="card pad subs-card subs-desktop" aria-labelledby="subs-title">
-                <div className="subs-head">
-                  <div className="subs-head-copy">
-                    <h1 id="subs-title" className="subs-title">Subscriptions</h1>
-                    {data.subscriptions.length > 0 && (
-                      <p className="subs-lede">
-                        {activeSubs.length} {activeSubs.length === 1 ? 'active plan' : 'active plans'}
-                        {nextSub ? ` · next bill ${shortDay(nextSub.next)}, ${billInLabel(nextSub.days).toLowerCase()}` : ' · none scheduled'}
-                      </p>
-                    )}
-                  </div>
-                  <div className="subs-total">
-                    <span className="subs-total-figure" aria-live="polite">
-                      {fmt(subTotalMode === 'mo' ? subsMonthly : subsAnnual)}
-                      <small>/{subTotalMode === 'mo' ? 'month' : 'year'}</small>
-                    </span>
-                    <div className="subs-toggle" role="group" aria-label="Show subscription total by">
-                      {[
-                        ['mo', 'Monthly'],
-                        ['yr', 'Yearly']
-                      ].map(([mode, label]) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          aria-pressed={subTotalMode === mode}
-                          onClick={() => setSubTotalMode(mode)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {data.subscriptions.length === 0 ? (
-                  <p className="card-empty">No subscriptions yet. Add one to see renewal countdowns.</p>
-                ) : (
-                  <>
-                    <div className="scroll-shell">
-                    <div className="subs-table-wrap" ref={setSubsScrollEl} data-scroll-region>
-                      <table className="subs-table">
-                        <caption className="sr-only">
-                          Subscriptions, sorted by {subSort.key === 'next' ? 'next billing date' : subSort.key}. Activate a column heading to change the sort.
-                        </caption>
-                        <thead>
-                          <tr>
-                            {[
-                              ['service', 'Service'],
-                              ['day', 'Billing day'],
-                              ['next', 'Bills in'],
-                              ['account', 'Account / method'],
-                              ['monthly', 'Monthly'],
-                              ['annual', 'Annual']
-                            ].map(([key, label]) => (
-                              <th
-                                key={key}
-                                scope="col"
-                                aria-sort={subSort.key === key ? (subSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                                className={`subs-col-${key}`}
-                              >
-                                <button type="button" className="subs-sort" onClick={() => toggleSubSort(key)}>
-                                  {label}
-                                  <span className={`subs-sort-arrow ${subSort.key === key ? `is-${subSort.dir}` : ''}`} aria-hidden="true">
-                                    <ChevronDown size={14} strokeWidth={2.5} />
-                                  </span>
-                                </button>
-                              </th>
-                            ))}
-                            <th scope="col" className="subs-col-actions">
-                              <span className="sr-only">Actions</span>
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {subSorted.map(({ sub, next, days }) => {
-                            const menuOpen = subMenu?.sub.id === sub.id;
-                            return (
-                              <tr
-                                key={sub.id}
-                                data-row={sub.id}
-                                className={`${sub.paused ? 'is-paused' : ''} ${menuOpen ? 'is-menu-open' : ''}`}
-                              >
-                                <td className="subs-service">
-                                  <span
-                                    className="subs-logo"
-                                    style={{ '--logo-hue': `${logoHue(sub.name)}deg` }}
-                                    aria-hidden="true"
-                                  >
-                                    {serviceInitials(sub.name)}
-                                  </span>
-                                  <span className="subs-service-name">
-                                    {sub.name}
-                                    {sub.paused && <small className="subs-paused-badge">Paused</small>}
-                                  </span>
-                                </td>
-                                <td className="subs-day">{sub.billingDay ? ordinal(sub.billingDay) : '—'}</td>
-                                <td>
-                                  {sub.paused ? (
-                                    <span className="sub-count is-paused">Paused</span>
-                                  ) : next ? (
-                                    <span className={`sub-count ${days <= 3 ? 'is-soon' : ''}`} title={`${shortDay(next)}`}>
-                                      {billInLabel(days)}
-                                    </span>
-                                  ) : (
-                                    <span className="sub-count is-none">No date</span>
-                                  )}
-                                </td>
-                                <td className="subs-account">{accountLabel(sub.accountId) || 'Cash'}</td>
-                                <td className="subs-money">{fmt(sub.cost)}</td>
-                                <td className="subs-money subs-annual">{fmt(Number(sub.cost) * 12)}</td>
-                                <td className="subs-actions">
-                                  <button
-                                    type="button"
-                                    className="subs-actions-btn"
-                                    aria-expanded={menuOpen}
-                                    aria-label={`Actions for ${sub.name}`}
-                                    onClick={(e) => {
-                                      if (menuOpen) {
-                                        setSubMenu(null);
-                                        return;
-                                      }
-                                      const rect = e.currentTarget.getBoundingClientRect();
-                                      setSubMenu({
-                                        sub,
-                                        top: rect.bottom + 6,
-                                        left: Math.max(8, Math.min(rect.right - 136, window.innerWidth - 144))
-                                      });
-                                    }}
-                                  >
-                                    <MoreHorizontal size={18} strokeWidth={2.25} aria-hidden="true" />
-                                  </button>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                    <ScrollRail target={subsScrollEl} />
-                    </div>
-
-                    {editingSub && (
-                      <form className="row-edit subs-edit-panel" onSubmit={(e) => saveSub(e, editingSub)}>
-                        <p className="subs-edit-title">Edit {editingSub.name}</p>
-                        <label className="field grow">
-                          <span>Service</span>
-                          <input name="name" type="text" defaultValue={editingSub.name} maxLength={NAME_MAX} required onInput={clearValidity} />
-                        </label>
-                        <label className="field amount">
-                          <span>Per month</span>
-                          <input name="cost" type="text" inputMode="decimal" defaultValue={editingSub.cost} autoComplete="off" required onInput={numericLock} />
-                        </label>
-                        <label className="field day">
-                          <span>Billing day</span>
-                          <input name="billingDay" type="number" inputMode="numeric" min="1" max="31" defaultValue={editingSub.billingDay || ''} placeholder="None" onInput={clearValidity} />
-                        </label>
-                        {accountField(accountOf(editingSub.accountId)?.id, 'Paid from')}
-                        <div className="row-edit-actions">
-                          <button type="submit" className="btn ink">Save</button>
-                          <button type="button" className="btn outline" onClick={() => setRowEdit(null)}>
-                            Cancel
-                          </button>
-                        </div>
-                      </form>
-                    )}
-                  </>
-                )}
-              </section>
             </>
           )}
 
@@ -5525,14 +5392,7 @@ export default function App() {
                   )}
                 </dl>
               )}
-              <div className="accounts-table" role="table" aria-label="Accounts">
-                <div className="accounts-head" role="row">
-                  <span role="columnheader">Institution</span>
-                  <span role="columnheader">Type</span>
-                  <span role="columnheader">Balance</span>
-                  <span role="columnheader" className="sr-only">Actions</span>
-                </div>
-                <ul className="account-rows" role="rowgroup">
+              <ul className="accounts-list" aria-label="Accounts">
                   {accountRows.map((acc) => {
                     const editingThis = rowEdit?.list === 'accounts' && rowEdit.id === acc.id;
                     const live = acc.live;
@@ -5542,7 +5402,6 @@ export default function App() {
                       <li
                         key={rowKey}
                         data-row={rowKey}
-                        role="row"
                         className={`account-row ${live < 0 ? 'is-overdraft' : ''}`}
                       >
                         {editingThis ? acc.isCashRow ? (
@@ -5651,16 +5510,15 @@ export default function App() {
                           </form>
                         ) : (
                           <>
-                            <div className="acct-inst" role="cell">
+                            <div className="acct-inst">
                               <span className="acct-name">{acc.name}</span>
                             </div>
                             <span
                               className={`type-pill ${acc.isCashRow ? 'cash' : acc.type === 'ewallet' ? 'wallet' : 'bank'}`}
-                              role="cell"
                             >
                               {acc.isCashRow ? 'Cash' : accountTypeLabel(acc.type)}
                             </span>
-                            <span className={`acct-balance ${live < 0 ? 'neg' : ''}`} role="cell">
+                            <span className={`acct-balance ${live < 0 ? 'neg' : ''}`}>
                               {live < 0 && (
                                 <span
                                   className="overdraft-flag"
@@ -5680,7 +5538,6 @@ export default function App() {
                             </span>
                             <div
                               className={`acct-actions ${acctMenu?.id === acc.id ? 'is-open' : ''}`}
-                              role="cell"
                               onKeyDown={(e) => {
                                 if (e.key === 'Escape') setAcctMenu(null);
                               }}
@@ -5784,7 +5641,6 @@ export default function App() {
                     );
                   })}
                   </ul>
-                </div>
                 </>
               )}
               {accountsTab === 'transfers' && hasAccounts && (
@@ -7362,49 +7218,6 @@ export default function App() {
           </div>
         )}
       </dialog>
-
-      {subMenu && (
-        <ul
-          className="subs-menu is-floating"
-          role="group"
-          aria-label={`${subMenu.sub.name} actions`}
-          style={{ top: subMenu.top, left: subMenu.left }}
-        >
-          <li>
-            <button
-              type="button"
-              onClick={() => {
-                setRowEdit({ list: 'subscriptions', id: subMenu.sub.id });
-                setSubMenu(null);
-              }}
-            >
-              Edit
-            </button>
-          </li>
-          <li>
-            <button type="button" onClick={() => logSubNow(subMenu.sub)}>
-              Log payment now
-            </button>
-          </li>
-          <li>
-            <button type="button" onClick={() => toggleSubPaused(subMenu.sub)}>
-              {subMenu.sub.paused ? 'Resume' : 'Pause'}
-            </button>
-          </li>
-          <li>
-            <button
-              type="button"
-              className="is-danger"
-              onClick={() => {
-                removeWithUndo('subscriptions', subMenu.sub, `Removed ${subMenu.sub.name}.`);
-                setSubMenu(null);
-              }}
-            >
-              Delete
-            </button>
-          </li>
-        </ul>
-      )}
 
       {rowMenu && (
         <div

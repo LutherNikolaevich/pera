@@ -9,7 +9,7 @@ export default function ConsentBanner() {
   if (!analyticsEnabled || choice) return null;
 
   return (
-    <aside className="consent" aria-labelledby="consent-title">
+    <aside className="consent" aria-labelledby="consent-title" data-swipe-ignore>
       <p id="consent-title" className="consent-title">
         Share anonymous usage data?
       </p>

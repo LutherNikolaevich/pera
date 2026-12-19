@@ -4,6 +4,10 @@ import {
   projectVelocity,
   rubberBand,
   releaseVelocity,
+  releaseVelocityX,
+  axisLock,
+  swipeIntent,
+  swipeGuard,
   stepSpring,
   isSpringAtRest,
   SPRING_SETTLE,
@@ -37,6 +41,52 @@ test('releaseVelocity uses the recent window, not the whole drag', () => {
   assert.equal(releaseVelocity(samples), 400);
   assert.equal(releaseVelocity([{ y: 0, t: 0 }]), 0);
   assert.equal(releaseVelocity([]), 0);
+});
+
+test('releaseVelocityX reads horizontal movement in the recent window', () => {
+  const samples = [
+    { x: 0, t: 0 },
+    { x: 50, t: 100 },
+    { x: 50, t: 900 },
+    { x: 10, t: 950 }
+  ];
+  // Last 100ms: -40px over 50ms = -800px/s.
+  assert.equal(releaseVelocityX(samples), -800);
+  assert.equal(releaseVelocityX([{ x: 0, t: 0 }]), 0);
+  assert.equal(releaseVelocityX([]), 0);
+});
+
+test('axisLock ignores slop and picks the dominant axis', () => {
+  assert.equal(axisLock(4, 6, 10), null);
+  assert.equal(axisLock(14, 6, 10), 'x');
+  assert.equal(axisLock(6, 14, 10), 'y');
+});
+
+test('swipeIntent commits past distance or with a same-direction fling', () => {
+  const size = 400;
+  assert.equal(swipeIntent({ offset: 20, velocity: 0, size }).commit, false);
+  assert.equal(swipeIntent({ offset: 200, velocity: 0, size }).commit, true);
+  assert.equal(swipeIntent({ offset: 30, velocity: 900, size }).direction, 1);
+  assert.equal(swipeIntent({ offset: 30, velocity: 900, size }).commit, true);
+  // A hard fling back the other way carries the gesture with it.
+  const back = swipeIntent({ offset: 30, velocity: -900, size });
+  assert.equal(back.commit, true);
+  assert.equal(back.direction, -1);
+  assert.equal(swipeIntent({ offset: -30, velocity: -900, size }).direction, -1);
+});
+
+test('swipeGuard blocks every disallowed start condition', () => {
+  assert.equal(swipeGuard(), true);
+  for (const bad of [
+    { primary: false },
+    { button: 1 },
+    { pointers: 2 },
+    { overlayOpen: true },
+    { fieldFocused: true },
+    { blockedTarget: true }
+  ]) {
+    assert.equal(swipeGuard(bad), false);
+  }
 });
 
 test('stepSpring settles critically with no overshoot', () => {

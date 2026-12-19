@@ -26,6 +26,7 @@ const CSP = [
   `connect-src 'self'${analytics.connect}`,
   "manifest-src 'self'",
   "worker-src 'self'",
+  "frame-src 'none'",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'"
@@ -220,7 +221,7 @@ export default defineConfig({
     precacheManifest()
   ],
   build: {
-    sourcemap: 'hidden'
+    sourcemap: false
   },
   server: {
     port: 3000

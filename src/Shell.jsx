@@ -1,5 +1,7 @@
 import { ArrowLeft, Settings } from 'lucide-react';
 
+const IDLE_NAV_SWIPE = { scrubbing: false, previewIndex: null, handlers: {} };
+
 export default function Shell({
   view,
   isSettings,
@@ -8,15 +10,22 @@ export default function Shell({
   hideDate = false,
   moneyViews,
   onNavClick,
+  navSwipe = IDLE_NAV_SWIPE,
   onBackClick,
   backHref,
   backLabel,
   fab = null,
   children
 }) {
+  const activeIndex = Math.max(
+    0,
+    moneyViews.findIndex((v) => v.id === view)
+  );
+  const pillIndex = navSwipe.previewIndex ?? activeIndex;
+
   return (
     <>
-      <header className={`topbar ${scrolled ? 'is-scrolled' : ''}`}>
+      <header className={`topbar ${scrolled ? 'is-scrolled' : ''}`} data-swipe-ignore>
         {isSettings ? (
           <a
             className="icon-btn back-btn"
@@ -45,11 +54,20 @@ export default function Shell({
         )}
       </header>
 
-      <div className="rail">
+      <div className="rail" data-swipe-ignore>
         {fab}
-        <nav className="bottom-nav" aria-label="Money">
+        <nav
+          className={`bottom-nav ${navSwipe.scrubbing ? 'is-scrubbing' : ''}`}
+          aria-label="Money"
+          data-swipe-owner="nav"
+          {...navSwipe.handlers}
+        >
           <span className="nav-surface" aria-hidden="true" />
-          <div className="nav-list">
+          <div
+            className="nav-list"
+            style={{ '--nav-count': String(moneyViews.length), '--nav-idx': String(pillIndex) }}
+          >
+            <span className="nav-ink" aria-hidden="true" />
             {moneyViews.map(({ id, label, Icon }, i) => (
               <a
                 key={id}
@@ -58,8 +76,9 @@ export default function Shell({
                 aria-current={view === id ? 'page' : undefined}
                 aria-keyshortcuts={String(i + 1)}
                 aria-label={label}
+                draggable={false}
+                className={navSwipe.scrubbing && navSwipe.previewIndex === i ? 'is-scrub-target' : undefined}
               >
-                {view === id && <span className="nav-ink" aria-hidden="true" />}
                 <span className="nav-icon">
                   <Icon size={22} strokeWidth={2} aria-hidden="true" />
                 </span>

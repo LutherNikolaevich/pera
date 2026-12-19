@@ -4,6 +4,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App, { announceNewBuild } from './App.jsx';
 import ConsentBanner from './ConsentBanner.jsx';
+import DesktopGate, { useDesktopGate } from './DesktopGate.jsx';
 import { initConsent } from './consent.js';
 import { readMigratedStorage } from './logic.js';
 
@@ -99,12 +100,22 @@ class ErrorBoundary extends React.Component {
   }
 }
 
+function Root() {
+  const desktop = useDesktopGate();
+  if (desktop) return <DesktopGate />;
+  return (
+    <>
+      <App />
+      <ConsentBanner />
+    </>
+  );
+}
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <Root />
     </ErrorBoundary>
-    <ConsentBanner />
   </React.StrictMode>
 );
 
