@@ -4177,16 +4177,16 @@ export default function App() {
   const accountSplit =
     accounts.length > 1 && accounts.some((a) => a.type === 'ewallet') && accounts.some((a) => a.type !== 'ewallet');
   const fabTarget = ADD_FORMS[view];
+  const isAccountsFab = fabTarget?.[0] === 'add-accounts';
 
   const fab = fabTarget ? (
-    fabTarget[0] === 'add-accounts' ? (
-      <>
-        {(fabOpen || fabLeaving) && (
-          <>
-            {fabOpen && (
-              <button type="button" className="fab-scrim" aria-label="Close add menu" onClick={() => setFabOpen(false)} />
-            )}
-            <div className={`fab-actions ${fabOpen ? '' : 'is-leaving'}`} inert={fabOpen ? undefined : ''}>
+    <>
+      {isAccountsFab && (fabOpen || fabLeaving) && (
+        <>
+          {fabOpen && (
+            <button type="button" className="fab-scrim" aria-label="Close add menu" onClick={() => setFabOpen(false)} />
+          )}
+          <div className={`fab-actions ${fabOpen ? '' : 'is-leaving'}`} inert={fabOpen ? undefined : ''}>
             <button
               type="button"
               className="fab-action"
@@ -4223,37 +4223,29 @@ export default function App() {
               <PiggyBank size={20} strokeWidth={2} aria-hidden="true" />
               <span>Savings goals</span>
             </button>
-            </div>
-          </>
-        )}
-        <button
-          className="fab compact"
-          onClick={() => setFabOpen((o) => !o)}
-          aria-label={fabOpen ? 'Close add menu' : fabTarget[1]}
-          aria-expanded={fabOpen}
-          aria-keyshortcuts="N"
-        >
-          {fabOpen ? (
-            <X size={22} strokeWidth={2.5} aria-hidden="true" />
-          ) : (
-            <Plus size={22} strokeWidth={2.5} aria-hidden="true" />
-          )}
-          <span className="fab-label">{fabOpen ? 'Close' : FAB_LABELS[view]}</span>
-          {!fabOpen && <kbd className="nav-kbd" aria-hidden="true">N</kbd>}
-        </button>
-      </>
-    ) : (
+          </div>
+        </>
+      )}
       <button
         className="fab compact"
-        onClick={() => (view === 'today' ? openSheet() : openAddSheet())}
-        aria-label={fabTarget[1]}
+        onClick={
+          isAccountsFab
+            ? () => setFabOpen((o) => !o)
+            : () => (view === 'today' ? openSheet() : openAddSheet())
+        }
+        aria-label={isAccountsFab && fabOpen ? 'Close add menu' : fabTarget[1]}
+        aria-expanded={isAccountsFab ? fabOpen : undefined}
         aria-keyshortcuts="N"
       >
-        <Plus size={22} strokeWidth={2.5} aria-hidden="true" />
-        <span className="fab-label">{FAB_LABELS[view]}</span>
-        <kbd className="nav-kbd" aria-hidden="true">N</kbd>
+        {isAccountsFab && fabOpen ? (
+          <X size={22} strokeWidth={2.5} aria-hidden="true" />
+        ) : (
+          <Plus size={22} strokeWidth={2.5} aria-hidden="true" />
+        )}
+        <span className="fab-label">{isAccountsFab && fabOpen ? 'Close' : FAB_LABELS[view]}</span>
+        {!(isAccountsFab && fabOpen) && <kbd className="nav-kbd" aria-hidden="true">N</kbd>}
       </button>
-    )
+    </>
   ) : null;
 
   const dueLabel = (ds) => (ds.slice(0, 4) === todayStr.slice(0, 4) ? shortDay(ds) : `${shortDay(ds)} ${ds.slice(0, 4)}`);
