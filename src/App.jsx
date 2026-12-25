@@ -82,6 +82,8 @@ import { useNavScrub } from './useNavScrub.js';
 import {
   has,
   round2,
+  byWhen,
+  buildSheetMemory,
   withAccount,
   dropAccount,
   accountLinks,
@@ -333,11 +335,6 @@ const lastFridayStr = (todayStr) => {
   d.setDate(d.getDate() - ((d.getDay() - 5 + 7) % 7));
   return toDateStr(d);
 };
-
-const byWhen = (a, b) =>
-  (b.date || '').localeCompare(a.date || '') ||
-  (parseEntryClock(b) || '').localeCompare(parseEntryClock(a) || '') ||
-  (Number(b.id) || 0) - (Number(a.id) || 0);
 
 const UNDO_MS = 5000;
 const TOAST_EXIT_MS = 200;
@@ -1651,28 +1648,10 @@ export default function App() {
       ? [...categories, { id: 'cat-orphan', name: editing.category, color: UNKNOWN_INK }]
       : categories;
 
-  const sheetMemory = useMemo(() => {
-    const list = sheetKind === 'income' ? data.income : data.expenses;
-    const newestFirst = list.filter((e) => !e.subId && !e.debtId).sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0));
-    const recent = [];
-    const recentKeys = new Set();
-    const notes = [];
-    const noteCategory = new Map();
-    for (const e of newestFirst) {
-      const note = (e.note || '').trim();
-      const key = `${note.toLowerCase()}|${e.category || ''}`;
-      const usable = sheetKind === 'income' || categories.some((c) => c.name === e.category);
-      if (recent.length < 4 && usable && !recentKeys.has(key)) {
-        recentKeys.add(key);
-        recent.push(e);
-      }
-      if (note && !noteCategory.has(note.toLowerCase())) {
-        noteCategory.set(note.toLowerCase(), e.category);
-        if (notes.length < 50) notes.push(note);
-      }
-    }
-    return { recent, notes, noteCategory };
-  }, [sheetKind, data.income, data.expenses, categories]);
+  const sheetMemory = useMemo(
+    () => buildSheetMemory(sheetKind === 'income' ? data.income : data.expenses, { kind: sheetKind, categories }),
+    [sheetKind, data.income, data.expenses, categories]
+  );
 
   const sheetDateReason = sheetDate ? uncountedReason(data.settings, todayStr, sheetDate) : null;
   const sheetSubMatch =
@@ -6601,7 +6580,11 @@ export default function App() {
               <small className="hint amount-preview">= {fmt(amountExprVal)}</small>
             )}
           </div>
-          <fieldset className="chips cat-chips" hidden={sheetKind === 'income'} aria-labelledby="chips-name">
+          <fieldset
+            className={`chips cat-chips ${sheetCategories.length <= 6 ? 'cat-chips-wrap' : 'cat-chips-scroll'}`}
+            hidden={sheetKind === 'income'}
+            aria-labelledby="chips-name"
+          >
             <legend>
               <span id="chips-name">Category</span>
               <button
@@ -6658,10 +6641,11 @@ export default function App() {
             }}
           >
             <span className="sheet-more-text">{sheetNote || 'Add note'}</span>
-            <span className="when-label">
-              {whenLabel}
-              {sheetExtraOpen ? ' · Done' : ' · Change'}
-            </span>
+            {sheetExtraOpen ? (
+              <span className="sheet-more-done">Done</span>
+            ) : (
+              <span className="when-label">{whenLabel} · Change</span>
+            )}
           </button>
           <div id="sheet-extra" className="sheet-extra" hidden={!sheetExtraOpen}>
             <label className="field">
@@ -6754,7 +6738,7 @@ export default function App() {
                   Duplicate
                 </button>
               ) : (
-                <button type="submit" data-again="1" className="btn text-btn big">
+                <button type="submit" data-again="1" className="btn text-btn">
                   Save &amp; add another
                 </button>
               )}

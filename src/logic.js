@@ -1,8 +1,36 @@
 import { foldDelta } from './budget.js';
+import { parseEntryClock } from './sanitize.js';
 
 export const round2 = (n) => Math.round(n * 100) / 100;
 
 export const has = (v) => v !== undefined && v !== null;
+
+export const byWhen = (a, b) =>
+  (b.date || '').localeCompare(a.date || '') ||
+  (parseEntryClock(b) || '').localeCompare(parseEntryClock(a) || '') ||
+  (Number(b.id) || 0) - (Number(a.id) || 0);
+
+export const buildSheetMemory = (list, { kind = 'expense', categories = [] } = {}) => {
+  const newestFirst = list.filter((e) => !e.subId && !e.debtId).sort(byWhen);
+  const recent = [];
+  const recentKeys = new Set();
+  const notes = [];
+  const noteCategory = new Map();
+  for (const e of newestFirst) {
+    const note = (e.note || '').trim();
+    const key = `${note.toLowerCase()}|${e.category || ''}`;
+    const usable = kind === 'income' || categories.some((c) => c.name === e.category);
+    if (recent.length < 4 && usable && !recentKeys.has(key)) {
+      recentKeys.add(key);
+      recent.push(e);
+    }
+    if (note && !noteCategory.has(note.toLowerCase())) {
+      noteCategory.set(note.toLowerCase(), e.category);
+      if (notes.length < 50) notes.push(note);
+    }
+  }
+  return { recent, notes, noteCategory };
+};
 
 export const withAccount = (x, accountId) => {
   const { accountId: _old, ...rest } = x;
