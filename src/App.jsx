@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { flushSync } from 'react-dom';
+import { announceNewBuild, hasAnnouncedNewBuild, subscribeNewBuild } from './buildUpdate.js';
 import {
   CalendarDays,
   ChartPie,
@@ -389,12 +390,7 @@ const setInstallPrompt = (e) => {
   installPrompt = e;
   installWatchers.forEach((fn) => fn(e));
 };
-let newBuildAnnounced = false;
-const newBuildWatchers = new Set();
-export const announceNewBuild = () => {
-  newBuildAnnounced = true;
-  newBuildWatchers.forEach((fn) => fn());
-};
+export { announceNewBuild };
 window.addEventListener('beforeinstallprompt', setInstallPrompt);
 window.addEventListener('appinstalled', () => setInstallPrompt(null));
 const IOS_NOT_INSTALLED = navigator.standalone === false;
@@ -959,11 +955,10 @@ export default function App() {
     installWatchers.add(onChange);
     return () => installWatchers.delete(onChange);
   }, []);
-  const [hasNewBuild, setHasNewBuild] = useState(newBuildAnnounced);
+  const [hasNewBuild, setHasNewBuild] = useState(hasAnnouncedNewBuild);
   useEffect(() => {
-    const onAnnounce = () => setHasNewBuild(true);
-    newBuildWatchers.add(onAnnounce);
-    return () => newBuildWatchers.delete(onAnnounce);
+    if (hasAnnouncedNewBuild()) setHasNewBuild(true);
+    return subscribeNewBuild(() => setHasNewBuild(true));
   }, []);
   const [installHintOff, setInstallHintOff] = useState(readInstallHintOff);
   const hideInstallHint = () => {

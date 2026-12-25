@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Smartphone } from 'lucide-react';
+import { Download, Smartphone } from 'lucide-react';
 import { DESKTOP_QUERY, stayGated } from './desktop.js';
+import { downloadBackup, prepareBackupPayload, readSavedBackup } from './backup.js';
 
 export { DESKTOP_QUERY, stayGated };
 
@@ -18,6 +19,19 @@ export const useDesktopGate = (query = DESKTOP_QUERY) => {
 };
 
 export default function DesktopGate() {
+  const [hasSaved, setHasSaved] = useState(() => Boolean(prepareBackupPayload(readSavedBackup())));
+  const [exported, setExported] = useState(false);
+
+  const handleExport = () => {
+    const payload = prepareBackupPayload(readSavedBackup());
+    if (!payload) {
+      setHasSaved(false);
+      return;
+    }
+    downloadBackup(payload, 'pera-backup');
+    setExported(true);
+  };
+
   return (
     <main className="desktop-gate">
       <div className="desktop-gate-card">
@@ -27,22 +41,31 @@ export default function DesktopGate() {
           </span>
           <span className="brand">pera</span>
         </div>
-        <h1>Open pera on your phone</h1>
-        <section className="desktop-gate-how" aria-labelledby="desktop-gate-how-title">
-          <h2 id="desktop-gate-how-title">Or emulate one in your browser</h2>
-          <dl>
-            <div>
-              <dt>Chrome, Edge, Firefox</dt>
-              <dd>
-                <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> (<kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> on a Mac)
-              </dd>
+        <h1>pera is built for phones</h1>
+        <p className="desktop-gate-copy">
+          It&apos;s a one-handed spending notebook made for quick check-ins on a small screen. Open this page on your
+          phone to track your daily allowance.
+        </p>
+        <p className="desktop-gate-note">
+          Need a quick look from this computer? Make this window narrower and pera will open right away.
+        </p>
+        {hasSaved && (
+          <section className="desktop-gate-backup" aria-labelledby="desktop-gate-backup-title">
+            <h2 id="desktop-gate-backup-title">Saved data on this browser</h2>
+            <p className="desktop-gate-backup-copy">
+              Download a backup copy to move your entries to your phone.
+            </p>
+            <div className="desktop-gate-backup-actions">
+              <button type="button" className="btn ink" onClick={handleExport}>
+                <Download size={18} strokeWidth={2} aria-hidden="true" />
+                Export saved backup
+              </button>
+              <p className="desktop-gate-status" role="status">
+                {exported ? 'Backup downloaded.' : ''}
+              </p>
             </div>
-            <div>
-              <dt>Safari</dt>
-              <dd>Develop &rarr; Enter Responsive Design Mode</dd>
-            </div>
-          </dl>
-        </section>
+          </section>
+        )}
       </div>
     </main>
   );
