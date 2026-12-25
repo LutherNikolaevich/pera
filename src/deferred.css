@@ -455,8 +455,8 @@
   @keyframes toast-in {
     0% {
       opacity: 0;
-      transform: translateY(140%) rotate(-0.6deg);
-      clip-path: inset(0 0 100% 0 round 18px);
+      transform: translateY(-100%) rotate(-0.6deg);
+      clip-path: inset(100% 0 0 0 round 18px);
     }
 
     60% {
@@ -472,7 +472,7 @@
 
   @keyframes toast-out {
     to {
-      transform: translateY(14px) rotate(-0.6deg);
+      transform: translateY(-14px) rotate(-0.6deg);
       opacity: 0;
       filter: blur(3px);
     }
@@ -1463,12 +1463,11 @@
       grid-template-columns: minmax(0, 1fr);
     }
 
-    .card .today-label {
-      padding-inline-end: 4.25rem;
+    .well-head {
+      gap: var(--space-2);
     }
 
     .well .date-stamp {
-      top: 2.375rem;
       font-size: var(--text-ui);
     }
 
@@ -1716,12 +1715,8 @@
     padding-inline: max(1rem, env(safe-area-inset-left, 0px)) max(1rem, env(safe-area-inset-right, 0px));
   }
 
-  .toast {
-    top: auto;
-    bottom: calc(var(--nav-h) + 5rem + var(--safe-b));
-  }
-
-  .fab.compact {
+  .fab.compact,
+  .fab-actions {
     left: calc(100% - max(1rem, env(safe-area-inset-right, 0px)));
   }
 
@@ -1733,6 +1728,12 @@
     .app,
     .app.view-settings {
       padding-inline: max(1.5rem, env(safe-area-inset-left, 0px)) max(1.5rem, env(safe-area-inset-right, 0px));
+    }
+
+    .fab,
+    .fab.compact,
+    .fab-actions {
+      left: calc(50% + min(50%, 23.75rem) - max(1.5rem, env(safe-area-inset-right, 0px)));
     }
   }
 
@@ -1754,7 +1755,6 @@
     }
 
     .fab {
-      left: calc(100% - max(1rem, env(safe-area-inset-right, 0px)));
       translate: -100% 0;
       width: 3.5rem;
       gap: 0;
@@ -1762,7 +1762,6 @@
     }
 
     .fab-actions {
-      left: calc(100% - max(1rem, env(safe-area-inset-right, 0px)));
       bottom: calc(var(--nav-h) + 1.375rem + var(--safe-b) + 4rem);
       gap: var(--space-2);
       max-height: calc(100dvh - var(--nav-h) - var(--safe-b) - 5.25rem);
@@ -2778,13 +2777,6 @@
     outline-offset: 2px;
   }
 
-  .month-link {
-    justify-content: flex-start;
-    gap: var(--space-2);
-    text-decoration: none;
-    color: var(--text-2);
-  }
-
   .month-link .month-name {
     min-width: 0;
     overflow: hidden;
@@ -2793,10 +2785,12 @@
   }
 
   .month-link .month-pct {
+    flex: none;
     white-space: nowrap;
   }
 
   .month-link .month-left {
+    flex: none;
     white-space: nowrap;
     font-size: var(--text-label);
     color: var(--text-2);

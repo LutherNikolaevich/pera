@@ -565,19 +565,26 @@ function MoneyFit({ parts, sym, className = '' }) {
   return (
     <span ref={ref} className={`money-fit ${className}`} title={tier > 0 ? full : undefined}>
       {tier > 0 && <span className="sr-only">{full}</span>}
-      {parts.map((p, i) => (
-        <span key={i} className={p.className} aria-hidden={tier > 0 ? 'true' : undefined}>
-          {markOf(p) && <span className="u-mark" aria-hidden="true">{markOf(p)}</span>}
-          {text(p, tier)}
-        </span>
-      ))}
+      {parts.map((p, i) => {
+        const mark = markOf(p);
+        return (
+          <span key={i} className={p.className} aria-hidden={tier > 0 ? 'true' : undefined}>
+            {mark && (
+              <span className={`u-mark${mark === '−' ? ' u-mark-neg' : ''}`} aria-hidden="true">
+                {mark}
+              </span>
+            )}
+            {text(p, tier)}
+          </span>
+        );
+      })}
     </span>
   );
 }
 
-const Money = ({ value, sym }) => {
+const Money = ({ value, sym, sign }) => {
   const tweened = useTweened(value);
-  return <MoneyFit sym={sym} parts={[{ value: tweened }]} />;
+  return <MoneyFit sym={sym} parts={[{ value: tweened, sign }]} />;
 };
 
 const Mark = ({ dir }) => (
@@ -4556,9 +4563,12 @@ export default function App() {
                         <LiquidWell level={Number(wellLevel)} />
                       </React.Suspense>
                     )}
-                    <h1 id="today-label" className="today-label">
-                      {!showWell ? 'Set your daily budget' : isNeg ? 'Over today by' : 'You can spend today'}
-                    </h1>
+                    <div className="well-head">
+                      <h1 id="today-label" className="today-label">
+                        {!showWell ? 'Set your daily budget' : isNeg ? 'Over today by' : 'You can spend today'}
+                      </h1>
+                      {showWell && <span className="date-stamp" aria-hidden="true">{stampDate(todayStr)}</span>}
+                    </div>
 
                     {!showWell ? (
                       <div className="budget-setup-box">
@@ -4581,17 +4591,14 @@ export default function App() {
                         </div>
                       </div>
                     ) : (
-                      <>
-                        <div
-                          key={stampKey}
-                          className={`stamp ${isNeg ? 'debt' : ''} ${stampDigitsClass} ${stampKey ? 'pressed' : ''}`}
-                        >
-                          <span className="sr-only">{fmt(Math.abs(wellAvailable))}</span>
-                          <span className="stamp-sym" aria-hidden="true">{sym}</span>
-                          <StampFigure value={wellAvailable} sym={sym} />
-                        </div>
-                        <span className="date-stamp" aria-hidden="true">{stampDate(todayStr)}</span>
-                      </>
+                      <div
+                        key={stampKey}
+                        className={`stamp ${isNeg ? 'debt' : ''} ${stampDigitsClass} ${stampKey ? 'pressed' : ''}`}
+                      >
+                        <span className="sr-only">{fmt(Math.abs(wellAvailable))}</span>
+                        <span className="stamp-sym" aria-hidden="true">{sym}</span>
+                        <StampFigure value={wellAvailable} sym={sym} />
+                      </div>
                     )}
                     </div>
                     {hasDaily ? (
@@ -4606,13 +4613,13 @@ export default function App() {
                             <div>
                               <dt>Carried</dt>
                               <dd className={rolloverCarryover < 0 ? 'neg' : 'pos'}>
-                                <Money value={rolloverCarryover} sym={sym} />
+                                <Money value={rolloverCarryover} sym={sym} sign="both" />
                               </dd>
                             </div>
                           )}
                           <div>
                             <dt>Income</dt>
-                            <dd className={earnedToday > 0 ? 'pos' : ''}><Money value={earnedToday} sym={sym} /></dd>
+                            <dd className={earnedToday > 0 ? 'pos' : ''}><Money value={earnedToday} sym={sym} sign={earnedToday > 0 ? '+' : 'neg'} /></dd>
                           </div>
                           <div>
                             <dt>Spent</dt>
@@ -4726,23 +4733,31 @@ export default function App() {
                     )}
                   </div>
                   <div className={`month ${monthState}`}>
-                    <a className="month-line month-link" href="#/categories" aria-label={`${periodName} spending breakdown`}>
-                      <span className="month-name">
-                        {monthlyBudget > 0 ? periodName : `${periodName} spending`}
-                      </span>
-                      <span className="month-pct">
-                        {monthlyBudget > 0 ? (
-                          <><b>{percentMonthlyUsed.toFixed(0)}%</b><span className="sr-only"> used</span></>
-                        ) : (
-                          <><b>{fmt(totalMonthlyCommitted)}</b> spent</>
+                    <a className="month-link" href="#/categories" aria-label={`${periodName} spending breakdown`}>
+                      <span className="month-line">
+                        <span className="month-name">
+                          {monthlyBudget > 0 ? periodName : `${periodName} spending`}
+                        </span>
+                        <span className="month-pct">
+                          {monthlyBudget > 0 ? (
+                            <><b>{percentMonthlyUsed.toFixed(0)}%</b><span className="sr-only"> used</span></>
+                          ) : (
+                            <><b>{fmt(totalMonthlyCommitted)}</b> spent</>
+                          )}
+                        </span>
+                        {monthlyBudget > 0 && (
+                          <span className="month-left">
+                            <span className="num">{fmt(Math.abs(remainingMonthly))}</span> {remainingMonthly < 0 ? 'over' : 'left'}
+                          </span>
                         )}
+                        <ChevronRight className="month-chev" size={16} strokeWidth={2.25} aria-hidden="true" />
                       </span>
                       {monthlyBudget > 0 && (
-                        <span className="month-left">
-                          <span className="num">{fmt(Math.abs(remainingMonthly))}</span> {remainingMonthly < 0 ? 'over' : 'left'}
+                        <span className="month-bar" aria-hidden="true">
+                          <i style={{ '--pct': Math.min(1, Math.max(0, percentMonthlyUsed / 100)) }} />
+                          <b style={{ left: `${Math.min(100, Math.max(0, alertThresh))}%` }} />
                         </span>
                       )}
-                      <ChevronRight size={16} strokeWidth={2.25} aria-hidden="true" />
                     </a>
                   </div>
                 </section>
