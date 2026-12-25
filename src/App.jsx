@@ -6188,14 +6188,16 @@ export default function App() {
                 </form>
               </section>
 
-              <section className="card pad settings-cats" id="categories-settings" aria-label="Categories">
-                <Fold
-                  id="categories-settings-body"
-                  label="Categories"
-                  open={categoriesOpen}
-                  onToggle={() => setPref('categoriesOpen', !categoriesOpen)}
-                  summary={`${categories.length} categories`}
-                />
+              <section className="card pad settings-cats" id="categories-settings" aria-labelledby="categories-settings-heading">
+                <h2 id="categories-settings-heading" className="fold-heading">
+                  <Fold
+                    id="categories-settings-body"
+                    label="Categories"
+                    open={categoriesOpen}
+                    onToggle={() => setPref('categoriesOpen', !categoriesOpen)}
+                    summary={`${categories.length} categories`}
+                  />
+                </h2>
                 <div className="fold-body" id="categories-settings-body" hidden={!categoriesOpen}>
                 <div className="cat-head" aria-hidden="true">
                   <span>Ink</span>

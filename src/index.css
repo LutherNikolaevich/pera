@@ -236,7 +236,7 @@
     --shadow-color-40: oklch(0% 0 0deg / 40%);
     --shadow-color-55: oklch(0% 0 0deg / 55%);
     --shadow-color-60: oklch(0% 0 0deg / 60%);
-    --text-nano: 0.6875rem;
+    --text-nano: 0.8125rem;
     --text-caption: 0.8125rem;
     --text-label: 0.8125rem;
     --text-ui: 0.875rem;
@@ -553,7 +553,7 @@
     align-items: center;
     gap: var(--space-3);
     height: calc(3.75rem + env(safe-area-inset-top, 0px));
-    margin: 0 -1rem;
+    margin: 0 calc(-1 * min(1rem, 5vw));
     padding: env(safe-area-inset-top, 0) 1.25rem 0;
     background: var(--ground);
     transition:
@@ -710,7 +710,7 @@
   }
 
   .card.pad {
-    padding: var(--space-5) var(--space-4);
+    padding: var(--space-5) min(var(--space-4), 5vw);
   }
 
   .card h1 {
@@ -719,6 +719,8 @@
     font-weight: 700;
     font-size: var(--text-h1);
     line-height: 1.1;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .card h2 {
@@ -727,6 +729,8 @@
     font-weight: 700;
     font-size: var(--text-h2);
     line-height: 1.2;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .card-title-row {
@@ -895,18 +899,18 @@
     font-family: var(--font-stamp);
     font-stretch: var(--stamp-stretch);
     font-weight: 700;
-    font-size: clamp(3.5rem, 23cqi, 6rem);
+    font-size: clamp(min(3.5rem, 21cqi), 23cqi, 6rem);
     line-height: 0.9;
     letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
   }
 
   .stamp.digits-lg {
-    font-size: clamp(2.5rem, 16.5cqi, 4.75rem);
+    font-size: clamp(min(2.5rem, 15cqi), 16.5cqi, 4.75rem);
   }
 
   .stamp.digits-xl {
-    font-size: clamp(1.875rem, 11cqi, 3.25rem);
+    font-size: clamp(min(1.875rem, 10cqi), 11cqi, 3.25rem);
   }
 
   .stamp-sym {
@@ -996,7 +1000,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    padding: 0 var(--space-5);
+    padding: 0 min(var(--space-5), 4vw);
   }
 
   .ledger-head {
@@ -1262,11 +1266,6 @@
     transform: none;
   }
 
-  .row-gesture .row-del:not(:disabled):is(:hover, :active) {
-    color: var(--red);
-    transform: none;
-  }
-
   .row-gesture.is-open-edit {
     --row-swipe: 5.25rem;
     --row-edit-opacity: 1;
@@ -1299,11 +1298,13 @@
     }
 
     .row-gesture .row-del:not(:disabled):hover {
+      color: var(--red);
       transform: none;
     }
   }
 
   .row-gesture .row-del:not(:disabled):active {
+    color: var(--red);
     transform: none;
   }
 
@@ -1369,7 +1370,7 @@
     flex-direction: column;
     justify-content: center;
     min-height: 3rem;
-    padding: var(--space-3) var(--space-5);
+    padding: var(--space-3) min(var(--space-5), 5vw);
     text-decoration: none;
     color: var(--text-2);
     transition: background-color var(--dur-ui) ease;
@@ -1391,9 +1392,10 @@
 
   .month-line {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-start;
     align-items: center;
-    gap: var(--space-2);
+    gap: var(--space-1) var(--space-2);
     width: 100%;
     font-size: var(--text-label);
     font-weight: 600;
@@ -1556,8 +1558,7 @@
   .slip-actions .btn.danger {
     flex: 1 1 8.75rem;
     margin-top: 0;
-    padding: 0 0.875rem;
-    white-space: nowrap;
+    padding: var(--space-2) 0.875rem;
   }
 
   .history {
@@ -1586,8 +1587,8 @@
     align-items: center;
     gap: 0.375rem;
     min-height: 3rem;
-    height: 3rem;
-    padding: 0 var(--space-2);
+    height: auto;
+    padding: var(--space-2);
     margin-inline-end: -0.625rem;
     border-radius: var(--radius-sm);
     font-weight: 600;
@@ -1907,7 +1908,8 @@
 
   .donut-k {
     font-family: var(--font-ui);
-    font-size: 0.6875rem;
+    font-stretch: var(--stamp-stretch);
+    font-size: var(--text-caption);
     font-weight: 600;
     fill: var(--text-2);
   }
@@ -1922,7 +1924,8 @@
 
   .donut-a {
     font-family: var(--font-ui);
-    font-size: 0.625rem;
+    font-stretch: var(--stamp-stretch);
+    font-size: var(--text-caption);
     font-weight: 600;
     fill: var(--text-2);
     font-variant-numeric: tabular-nums;
@@ -2128,16 +2131,17 @@
 
   .sort-seg {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-1);
     margin: 0 0 var(--space-2);
     padding: 3px;
     border: 0;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-xl);
     box-shadow: inset 0 0 0 1.5px var(--control-border);
   }
 
   .sort-seg label {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
   }
 
@@ -2151,12 +2155,16 @@
     align-items: center;
     justify-content: center;
     min-height: 3rem;
+    height: auto;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-pill);
     font-weight: 600;
     font-size: var(--text-ui);
     color: var(--text-2);
     cursor: pointer;
-    white-space: nowrap;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
     transition: background-color var(--dur-ui), color var(--dur-ui);
   }
 
@@ -2178,7 +2186,7 @@
   }
 
   .cat-list li {
-    gap: 0.625rem;
+    gap: var(--space-1);
   }
 
   .swatch {
@@ -2213,7 +2221,7 @@
   .cat-head {
     display: flex;
     align-items: center;
-    gap: 0.625rem;
+    gap: var(--space-1);
     margin-top: var(--space-4);
     padding-bottom: var(--space-1);
     font-size: var(--text-label);
@@ -2239,8 +2247,8 @@
   }
 
   .cat-name {
-    flex: 1 1 0;
-    min-width: 0;
+    flex: 1 1 7.5rem;
+    min-width: min(100%, 7.5rem);
     height: 3rem;
     padding: 0 var(--space-2);
     margin-inline-start: -0.5rem;
@@ -2274,6 +2282,10 @@
     min-width: 1.5em;
     text-align: end;
     white-space: nowrap;
+  }
+
+  .cat-count:empty {
+    min-width: 0;
   }
 
   .field {
@@ -2414,16 +2426,17 @@
 
   .radio-seg {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-1);
     padding: var(--space-1);
     border: 0;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-xl);
     background: var(--panel-2);
     box-shadow: inset 0 0 0 1.5px var(--control-border);
   }
 
   .radio-seg label {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
     position: relative;
   }
@@ -2447,10 +2460,13 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-1);
-    white-space: nowrap;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
     flex: 1 1 0;
     min-height: 3rem;
-    height: 3rem;
+    height: auto;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-pill);
     font-weight: 600;
     font-size: var(--text-body-sm);
@@ -2482,13 +2498,19 @@
     justify-content: center;
     gap: var(--space-2);
     min-height: 3rem;
-    height: 3rem;
-    padding: 0 1.375rem;
+    height: auto;
+    padding: var(--space-2) 1.375rem;
+    line-height: 1.25;
+    text-align: center;
     border-radius: var(--radius-pill);
     font-weight: 700;
     font-size: var(--text-body-sm);
     cursor: pointer;
     transition: background-color var(--dur-ui) ease, transform 0.4s var(--spring), box-shadow var(--dur-ui) ease;
+  }
+
+  .btn svg {
+    flex: none;
   }
 
   .btn:active {
@@ -2541,13 +2563,14 @@
 
   .btn.big {
     min-height: 3.5rem;
-    height: 3.5rem;
+    height: auto;
+    padding: var(--space-2) 1.375rem;
     font-size: var(--text-body-lg);
   }
 
   .btn-row {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
     gap: var(--space-2);
     margin-top: var(--space-4);
   }
@@ -2555,11 +2578,11 @@
   .btn-row .btn:only-child {
     grid-column: 1 / -1;
     justify-self: start;
-    padding: 0 var(--space-5);
+    padding: var(--space-2) var(--space-5);
   }
 
   .btn-row .btn {
-    padding: 0 var(--space-2);
+    padding: var(--space-2);
   }
 
   .card-list {
@@ -2569,14 +2592,24 @@
 
   .card-list li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-1) var(--space-3);
     min-height: 3.375rem;
+    padding-block: var(--space-1);
     border-top: 1px solid var(--panel-line);
+  }
+
+  .card-list .row-open {
+    flex: 1 1 9rem;
+    flex-wrap: wrap;
+    padding-block: var(--space-2);
   }
 
   .card-list .grow {
     display: flex;
+    flex: 1 1 6.5rem;
+    min-width: min(100%, 6.5rem);
     flex-direction: column;
     font-weight: 500;
     overflow-wrap: anywhere;
@@ -2593,8 +2626,8 @@
 
   .settle {
     min-height: 3rem;
-    height: 3rem;
-    padding: 0 0.875rem;
+    height: auto;
+    padding: var(--space-2) 0.875rem;
     border: 1.5px solid var(--text);
     border-radius: var(--radius-pill);
     color: var(--text);
@@ -2657,13 +2690,13 @@
   }
 
   .loans-math {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
     margin-top: var(--space-3);
   }
 
   .accounts-stats {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
     gap: var(--space-3) var(--space-4);
     margin-top: var(--space-4);
     padding: var(--space-4) 0;
@@ -2701,7 +2734,7 @@
     font-size: clamp(1.125rem, 5vw, 1.375rem);
     font-variant-numeric: tabular-nums;
     line-height: 1.2;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .accounts-stats .stat-total dd {
@@ -2758,9 +2791,10 @@
 
   @media (width <= 359px) {
     .account-row {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      gap: 2px var(--space-2);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1) var(--space-2);
       padding-block: var(--space-2);
     }
 
@@ -2769,17 +2803,18 @@
     }
 
     .acct-inst {
-      grid-column: 1 / -1;
+      flex: 1 1 100%;
+    }
+
+    .acct-name {
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
 
     .account-row .acct-balance {
-      margin-inline-start: 0;
-      justify-self: end;
-    }
-
-    .acct-actions {
-      grid-column: 3;
-      grid-row: 2;
+      margin-inline-start: auto;
+      white-space: normal;
+      flex-wrap: wrap;
     }
   }
 
@@ -3102,9 +3137,9 @@
   }
 
   .today-math {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
     margin-top: 0;
-    padding: var(--space-3) var(--space-5) var(--space-4);
+    padding: var(--space-3) min(var(--space-5), 5vw) var(--space-4);
     border-top: 1.5px solid var(--panel-line);
     background: var(--surface-2);
   }
@@ -3267,7 +3302,8 @@
   }
 
   .fab svg {
-    rotate: 90deg;
+    rotate: 0deg;
+    transition: rotate var(--dur-ui) var(--ease-out);
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -3537,12 +3573,117 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-      animation-duration: 0.01ms !important;
-      animation-delay: 0s !important;
-      transition-duration: 0.01ms !important;
+    .stamp.pressed,
+    .slip,
+    .donut .slice,
+    .picked,
+    .fab,
+    .fab-action,
+    .bottom-nav {
+      animation: none;
+      animation-delay: 0s;
+    }
+
+    .legend li {
+      animation-delay: 0s;
+    }
+
+    .legend li::before {
+      animation: none;
+      animation-delay: 0s;
+      transform: scaleX(1);
+    }
+
+    .fab-actions.is-leaving {
+      animation: none;
+      opacity: 0;
+    }
+
+    .icon-btn:active,
+    .row-del:not(:disabled):active,
+    .legend-btn[aria-pressed='true'] .cat-dot,
+    .swatch:active::after,
+    .btn:active,
+    .settle:active,
+    .bottom-nav a:active svg {
+      transform: none;
+    }
+
+    .fab:active,
+    .bottom-nav a:active {
+      scale: none;
+    }
+
+    .swap-btn:active {
+      rotate: 0deg;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .settings-btn:hover svg,
+      .ledger-row:hover .mini-stamp,
+      .row-del:not(:disabled):hover,
+      .legend-btn:hover .cat-dot,
+      .swatch:hover::after {
+        transform: none;
+      }
+
+      .fab:hover svg {
+        rotate: 0deg;
+      }
+    }
+
+    .well::before,
+    .well::after,
+    .acct-share-track i,
+    .settings-btn svg,
+    .day-chev,
+    .fold-chev svg,
+    .mini-stamp,
+    .swap-btn,
+    .fab svg,
+    .bottom-nav a svg,
+    .nav-icon {
+      transition: none;
+    }
+
+    .month-bar i {
+      transition: background-color 0.2s ease;
+    }
+
+    .icon-btn,
+    .row-del,
+    .settle,
+    .bottom-nav a {
+      transition: background-color var(--dur-ui) ease, color var(--dur-ui) ease;
+    }
+
+    .text-btn {
+      transition: color var(--dur-ui) ease;
+    }
+
+    .donut .slice,
+    .legend-btn .cat-dot {
+      transition: opacity 0.2s ease;
+    }
+
+    .swatch::after {
+      transition: background-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .btn,
+    .fab {
+      transition: background-color var(--dur-ui) ease, box-shadow var(--dur-ui) ease;
+    }
+
+    .overdraft-pop {
+      transition: opacity var(--dur-ui) ease, visibility var(--dur-ui) ease;
+      translate: 0;
+    }
+
+    .acct-menu {
+      transition: opacity var(--dur-ui) ease, visibility var(--dur-ui) ease;
+      translate: 0;
+      scale: 1;
     }
   }
 }
