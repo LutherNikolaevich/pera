@@ -2445,8 +2445,34 @@
     color: var(--red);
   }
 
+  .intro-carry {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .intro-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 3rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .intro-toggle input {
+    width: 1.375rem;
+    height: 1.375rem;
+    flex: 0 0 auto;
+    accent-color: var(--text);
+  }
+
   .intro-well {
     min-height: 13.125rem;
+  }
+
+  .today > .today-math:first-child {
+    border-top: 0;
   }
 
   .intro-well .stamp {
