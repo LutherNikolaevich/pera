@@ -2,11 +2,13 @@ import './font.css';
 import './index.css';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App, { announceNewBuild } from './App.jsx';
 import ConsentBanner from './ConsentBanner.jsx';
 import DesktopGate, { useDesktopGate } from './DesktopGate.jsx';
 import { initConsent } from './consent.js';
-import { readMigratedStorage } from './logic.js';
+import { announceNewBuild } from './buildUpdate.js';
+import { downloadBackup, readSavedBackup } from './backup.js';
+
+const App = React.lazy(() => import('./App.jsx'));
 
 initConsent();
 
@@ -23,21 +25,6 @@ document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
 });
 
-const readSaved = () => readMigratedStorage(localStorage, 'pera_data_v1', 'stdynt_data_v1');
-
-const saveCopy = (text) => {
-  const d = new Date();
-  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `pera-data-copy-${day}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-};
-
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -51,7 +38,7 @@ class ErrorBoundary extends React.Component {
   }
   render() {
     if (this.state.hasError) {
-      const saved = readSaved();
+      const saved = readSavedBackup();
       return (
         <div
           style={{
@@ -84,7 +71,7 @@ class ErrorBoundary extends React.Component {
             </p>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
               {saved && (
-                <button type="button" className="btn ink" onClick={() => saveCopy(saved)}>
+                <button type="button" className="btn ink" onClick={() => downloadBackup(saved, 'pera-data-copy')}>
                   Save a copy of my data
                 </button>
               )}
@@ -104,10 +91,10 @@ function Root() {
   const desktop = useDesktopGate();
   if (desktop) return <DesktopGate />;
   return (
-    <>
+    <React.Suspense fallback={null}>
       <App />
       <ConsentBanner />
-    </>
+    </React.Suspense>
   );
 }
 

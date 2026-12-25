@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import { transform as minifyCss } from 'lightningcss';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 
 const STYLE_HASH = '__CRITICAL_CSS_HASH__';
@@ -109,6 +109,7 @@ const inlineCriticalCss = () => {
       const htmlPath = join(outDir, 'index.html');
       let html = readFileSync(htmlPath, 'utf8');
       const hashes = [];
+      const inlinedCss = new Set();
       html = html.replace(
         /[ \t]*<link rel="stylesheet"(?![^>]*data-deferred-css)[^>]*?href="([^"]+)"[^>]*>[ \t]*\n?/g,
         (_tag, href) => {
@@ -127,6 +128,7 @@ const inlineCriticalCss = () => {
           const css = `\n${rebased}\n`;
           const digest = createHash('sha256').update(css).digest('base64');
           hashes.push(`'sha256-${digest}'`);
+          inlinedCss.add(basename(file));
           rmSync(file);
           return `  <style>${css}</style>\n`;
         }
@@ -156,6 +158,27 @@ const inlineCriticalCss = () => {
       const policy = html.replace(STYLE_HASH, hashes.join(' '));
       if (policy.includes(STYLE_HASH)) throw new Error(`CSP is missing the ${STYLE_HASH} placeholder`);
       writeFileSync(htmlPath, policy);
+
+      for (const jsFile of walk(outDir)) {
+        if (!jsFile.endsWith('.js')) continue;
+        const source = readFileSync(jsFile, 'utf8');
+        if (!source.includes('__vite__mapDeps')) continue;
+        const patched = source.replace(
+          /(const __vite__mapDeps=\(i,m=__vite__mapDeps,d=\(m\.f\|\|\(m\.f=\[)([^\]]*)(\]\)\)\)=>i\.map\(i=>d\[i\]\))/,
+          (whole, prefix, list, suffix) => {
+            let changed = false;
+            const nextList = list.replace(/(["'`])([^"'`]+)\1/g, (quoted, q, entry) => {
+              if (inlinedCss.has(basename(entry))) {
+                changed = true;
+                return `${q}${q}`;
+              }
+              return quoted;
+            });
+            return changed ? `${prefix}${nextList}${suffix}.filter(Boolean)` : whole;
+          }
+        );
+        if (patched !== source) writeFileSync(jsFile, patched);
+      }
     }
   };
 };
