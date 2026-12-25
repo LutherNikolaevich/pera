@@ -87,7 +87,8 @@ import {
   restoreAccount,
   applyEntryChange,
   syncDebtFromEntry,
-  readMigratedStorage
+  readMigratedStorage,
+  runViewTransition as runVt
 } from './logic.js';
 import { ConsentCard } from './ConsentBanner.jsx';
 import Shell from './Shell.jsx';
@@ -239,7 +240,8 @@ const makeDefaultState = () => ({
     todayCash: true,
     todayAccountIds: [],
     logSubs: true,
-    cashOnlyCarry: true
+    cashOnlyCarry: true,
+    keyboardShortcuts: true
   },
   categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
   expenses: [],
@@ -414,27 +416,7 @@ const readUiPrefs = () => {
 
 const lastUiPrefs = readUiPrefs();
 
-const runViewTransition = (kind, commit) => {
-  if (typeof document === 'undefined' || !document.startViewTransition) {
-    commit();
-    return Promise.resolve();
-  }
-  const root = document.documentElement;
-  const prev = root.dataset.vt;
-  root.dataset.vt = kind;
-  const restore = () => {
-    if (prev) root.dataset.vt = prev;
-    else delete root.dataset.vt;
-  };
-  try {
-    const transition = document.startViewTransition(() => flushSync(commit));
-    return transition.finished.catch(() => {}).then(restore);
-  } catch {
-    restore();
-    commit();
-    return Promise.resolve();
-  }
-};
+const runViewTransition = (kind, commit) => runVt(kind, commit, { flush: flushSync });
 
 const useTweened = (target, ms = 620) => {
   const [value, setValue] = useState(target);
@@ -1198,6 +1180,8 @@ export default function App() {
     leaveSettings();
   };
 
+  const keyboardShortcuts = data.settings.keyboardShortcuts !== false;
+
   useEffect(() => {
     const onKey = (e) => {
       if (e.defaultPrevented || e.isComposing) return;
@@ -1210,6 +1194,17 @@ export default function App() {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape' && fabOpen) {
+        e.preventDefault();
+        setFabOpen(false);
+        return;
+      }
+      if (e.key === 'Escape' && viewRef.current === 'settings') {
+        e.preventDefault();
+        leaveSettings();
+        return;
+      }
+      if (!keyboardShortcuts) return;
       const n = Number(e.key);
       if (Number.isInteger(n) && n >= 1 && n <= navViews.length) {
         e.preventDefault();
@@ -1217,12 +1212,6 @@ export default function App() {
       } else if (e.key === ',') {
         e.preventDefault();
         go('settings');
-      } else if (e.key === 'Escape' && fabOpen) {
-        e.preventDefault();
-        setFabOpen(false);
-      } else if (e.key === 'Escape' && viewRef.current === 'settings') {
-        e.preventDefault();
-        leaveSettings();
       } else if (e.key === '/' && viewRef.current === 'today') {
         const searchBox = document.getElementById('history-search');
         if (!searchBox) return;
@@ -6316,6 +6305,34 @@ export default function App() {
                 <p className="card-note" role="status" aria-live="polite">
                   {updateState === 'idle' ? '' : updateLabel}
                 </p>
+                <div className="settings-form">
+                  <div className="field">
+                    <span id="keyboard-shortcuts-label">Keyboard shortcuts</span>
+                    <fieldset className="radio-seg" aria-labelledby="keyboard-shortcuts-label">
+                      <label>
+                        <input
+                          type="radio"
+                          name="keyboardShortcuts"
+                          value="on"
+                          checked={keyboardShortcuts}
+                          onChange={() => commitSettings({ keyboardShortcuts: true })}
+                        />
+                        <span>On</span>
+                      </label>
+                      <label>
+                        <input
+                          type="radio"
+                          name="keyboardShortcuts"
+                          value="off"
+                          checked={!keyboardShortcuts}
+                          onChange={() => commitSettings({ keyboardShortcuts: false })}
+                        />
+                        <span>Off</span>
+                      </label>
+                    </fieldset>
+                    <small>Single-key shortcuts for views, search, and adding entries. Modifier keys still work.</small>
+                  </div>
+                </div>
               </section>
 
               <ConsentCard />
@@ -6720,6 +6737,18 @@ export default function App() {
                 {editing ? 'Save changes' : sheetKind === 'income' ? 'Log income' : 'Log expense'}
               </button>
             </div>
+            {editing && (
+              <button
+                type="button"
+                className="btn danger full"
+                onClick={() => {
+                  const target = editing;
+                  closeSheet(() => deleteExpense(target));
+                }}
+              >
+                Delete
+              </button>
+            )}
           </div>
         </form>
       </dialog>

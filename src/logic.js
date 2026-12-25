@@ -118,3 +118,31 @@ export const readMigratedStorage = (storage, nextKey, legacyKey) => {
     return null;
   }
 };
+
+export const runViewTransition = (
+  kind,
+  commit,
+  { doc = typeof document === 'undefined' ? null : document, flush = (fn) => fn() } = {}
+) => {
+  if (!doc || !doc.startViewTransition) {
+    commit();
+    return Promise.resolve();
+  }
+  const root = doc.documentElement;
+  const prev = root.dataset.vt;
+  root.dataset.vt = kind;
+  const restore = () => {
+    if (prev) root.dataset.vt = prev;
+    else delete root.dataset.vt;
+  };
+  try {
+    const transition = doc.startViewTransition(() => flush(commit));
+    transition.ready?.catch(() => {});
+    transition.updateCallbackDone?.catch(() => {});
+    return transition.finished.catch(() => {}).then(restore);
+  } catch {
+    restore();
+    commit();
+    return Promise.resolve();
+  }
+};
