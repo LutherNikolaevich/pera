@@ -2073,21 +2073,13 @@
 
   .sheet-foot-row {
     display: flex;
+    align-items: center;
     gap: var(--space-2);
   }
 
   .sheet-foot-row > .btn {
     flex: 1 1 0;
-  }
-
-  @media (width <= 359px) {
-    .sheet-foot-row {
-      flex-wrap: wrap;
-    }
-
-    .sheet-foot-row > .btn {
-      flex-basis: 100%;
-    }
+    min-width: 0;
   }
 
   .amount-ops {
@@ -2144,7 +2136,8 @@
 
   .when-bar {
     display: flex;
-    align-items: stretch;
+    align-items: center;
+    justify-content: space-between;
     gap: var(--space-2);
   }
 
@@ -2717,6 +2710,28 @@
     scroll-snap-align: start;
   }
 
+  .cat-chips-scroll {
+    scroll-snap-type: x proximity;
+  }
+
+  .cat-chips-wrap {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+
+  @media (width <= 359px) {
+    .cat-chips-wrap {
+      gap: 0.375rem;
+    }
+
+    .cat-chips-wrap .chip span {
+      gap: 0.375rem;
+      padding: 0 0.625rem;
+    }
+  }
+
   .sheet-more {
     display: flex;
     align-items: center;
@@ -2739,10 +2754,12 @@
     font-weight: 600;
   }
 
-  .sheet-more .when-label {
+  .sheet-more .when-label,
+  .sheet-more .sheet-more-done {
     flex: none;
     color: var(--text-2);
     font-size: var(--text-label);
+    font-weight: 600;
   }
 
   .sheet-extra {
@@ -2756,11 +2773,76 @@
   }
 
   .sheet-foot-row > .text-btn {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    height: auto;
     min-height: 3rem;
-    padding-inline: var(--space-2);
+    margin-inline-end: 0;
+    padding: var(--space-1) var(--space-2);
+    line-height: 1.2;
+    text-align: center;
     text-decoration: underline;
     text-underline-offset: 3px;
+  }
+
+  @media (width <= 359px) {
+    .sheet-foot-row > .btn {
+      padding-inline: var(--space-3);
+    }
+
+    .sheet-foot-row > .btn.outline {
+      flex: 0 1 auto;
+    }
+
+    .sheet-foot-row > .text-btn {
+      flex: 0 1 7.25rem;
+      padding-inline: var(--space-1);
+      font-size: var(--text-label);
+    }
+  }
+
+  @media (height <= 600px) {
+    .sheet {
+      max-height: calc(100dvh - 0.5rem);
+    }
+
+    .sheet-body {
+      gap: 0.375rem;
+      padding-top: var(--space-2);
+    }
+
+    .sheet-head {
+      padding-bottom: var(--space-1);
+    }
+
+    .amount-sym {
+      font-size: 1.75rem;
+    }
+
+    .big-amount input {
+      height: 3rem;
+      font-size: 2.25rem;
+    }
+
+    .amount-head .legend-link,
+    .cat-chips legend .legend-link {
+      margin-top: -0.375rem;
+      margin-bottom: -0.25rem;
+    }
+
+    .sheet-foot {
+      padding-top: var(--space-2);
+      padding-bottom: calc(0.625rem + var(--safe-b));
+    }
+  }
+
+  @media (width <= 359px) and (height <= 600px) {
+    .cat-chips-wrap {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: x proximity;
+      margin-inline: -1rem;
+      padding-inline: 1rem;
+    }
   }
 
   .account-tabs {
