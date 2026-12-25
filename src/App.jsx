@@ -91,6 +91,8 @@ import {
   applyEntryChange,
   syncDebtFromEntry,
   readMigratedStorage,
+  moneyFitKey,
+  nextMoneyFit,
   runViewTransition as runVt
 } from './logic.js';
 import { ConsentCard } from './ConsentBanner.jsx';
@@ -522,13 +524,22 @@ function MoneyFit({ parts, sym, className = '' }) {
   };
   const text = ({ value }, t) => `${sym}${shortNumber(Number(value || 0), sym, t)}`;
   const full = parts.map((p) => `${markOf(p) === '▲' ? '+' : markOf(p)}${text(p, 0)}`).join(' ');
-  const key = `${full}|${width}`;
+  const key = moneyFitKey(full, width);
   const [fit, setFit] = useState({ key, tier: 0 });
   const tier = fit.key === key ? fit.tier : 0;
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && tier < MONEY_TIERS && el.scrollWidth > el.clientWidth + 0.5) setFit({ key, tier: tier + 1 });
-  });
+    if (!el) return;
+    setFit((prev) =>
+      nextMoneyFit(prev, {
+        key,
+        tier,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        maxTiers: MONEY_TIERS
+      })
+    );
+  }, [key, tier]);
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -1186,6 +1197,10 @@ export default function App() {
   };
 
   const keyboardShortcuts = data.settings.keyboardShortcuts !== false;
+  const keyStateRef = useRef(null);
+  useEffect(() => {
+    keyStateRef.current = { undo, fabOpen, keyboardShortcuts, navViews, go, leaveSettings, openSheet, openAddSheet };
+  });
 
   useEffect(() => {
     const onKey = (e) => {
@@ -1193,6 +1208,8 @@ export default function App() {
       const t = e.target;
       if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select'))) return;
       if (document.querySelector('dialog[open]')) return;
+      const { undo, fabOpen, keyboardShortcuts, navViews, go, leaveSettings, openSheet, openAddSheet } =
+        keyStateRef.current;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && undo) {
         e.preventDefault();
         undo.restore();
@@ -1233,7 +1250,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const sym = data.settings.currency || '$';
   const fmt = (amount) => {

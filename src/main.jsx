@@ -43,8 +43,8 @@ class ErrorBoundary extends React.Component {
             display: 'grid',
             placeItems: 'center',
             padding: '24px',
-            background: 'oklch(28% 0.037 166deg)',
-            color: 'oklch(96% 0.017 92deg)',
+            background: 'var(--ground, oklch(28% 0.037 166deg))',
+            color: 'var(--fg, oklch(96% 0.017 92deg))',
             fontFamily: "'Bricolage Grotesque Variable', system-ui, sans-serif"
           }}
         >
@@ -52,8 +52,8 @@ class ErrorBoundary extends React.Component {
             className="card"
             style={{
               maxWidth: '400px',
-              background: 'oklch(32% 0.042 166deg)',
-              color: 'oklch(96% 0.017 92deg)',
+              background: 'var(--panel, oklch(32% 0.042 166deg))',
+              color: 'var(--fg, oklch(96% 0.017 92deg))',
               padding: '24px',
               borderRadius: '16px'
             }}
@@ -61,7 +61,7 @@ class ErrorBoundary extends React.Component {
             <h1 style={{ fontWeight: 700, fontSize: '1.75rem', marginBottom: '8px' }}>
               Something went wrong
             </h1>
-            <p style={{ marginBottom: '16px', fontSize: '0.9375rem', color: 'oklch(83% 0.03 110deg)' }}>
+            <p style={{ marginBottom: '16px', fontSize: '0.9375rem', color: 'var(--fg-muted, oklch(83% 0.03 110deg))' }}>
               {saved
                 ? 'pera hit a problem it could not recover from. What you saved is still on this device. Save a copy of it before trying anything else.'
                 : 'pera hit a problem it could not recover from.'}

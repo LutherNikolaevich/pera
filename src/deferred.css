@@ -13,8 +13,8 @@
     box-shadow:
       inset 0 1px 0 var(--rim),
       inset 0 0 0 1px var(--rim-soft),
-      0 -2px 4px oklch(0% 0 0deg / 20%),
-      0 -16px 48px -8px oklch(0% 0 0deg / 50%);
+      0 -2px 4px var(--shadow-color-20),
+      0 -16px 48px -8px var(--shadow-color-50);
     overflow-x: hidden;
   }
 
@@ -210,7 +210,7 @@
   }
 
   .big-amount input::placeholder {
-    color: oklch(78% 0.061 85.5deg / 75%);
+    color: var(--amount-placeholder);
   }
 
   .chips {
@@ -456,17 +456,11 @@
     0% {
       opacity: 0;
       transform: translateY(-100%) rotate(-0.6deg);
-      clip-path: inset(100% 0 0 0 round 18px);
-    }
-
-    60% {
-      clip-path: inset(0 0 0 0 round 18px);
     }
 
     100% {
       opacity: 1;
       transform: none;
-      clip-path: inset(0 0 0 0 round 18px);
     }
   }
 
@@ -474,7 +468,6 @@
     to {
       transform: translateY(-14px) rotate(-0.6deg);
       opacity: 0;
-      filter: blur(3px);
     }
   }
 
@@ -497,7 +490,7 @@
 
   @keyframes row-in {
     from {
-      background-color: oklch(83% 0.06 85.5deg / 14%);
+      background-color: var(--wash-sun);
     }
 
     to {
@@ -1967,65 +1960,56 @@
       transition-delay: calc(var(--i, 0) * 50ms);
 
       @starting-style {
-        height: 0;
+        transform: scaleY(0);
       }
     }
-  }
 
-  @supports (interpolate-size: allow-keywords) {
-    @media (prefers-reduced-motion: no-preference) {
-      :root {
-        interpolate-size: allow-keywords;
-      }
+    .history-filters.is-open {
+      transition:
+        opacity 0.24s var(--ease-out),
+        transform var(--dur-enter) var(--spring);
 
-      .history-filters {
-        display: grid;
-        overflow: clip;
-        height: auto;
-        transition:
-          height var(--dur-enter) var(--spring-soft),
-          opacity 0.24s var(--ease-out),
-          display var(--dur-enter) allow-discrete;
-
-        @starting-style {
-          height: 0;
-          opacity: 0;
-        }
-      }
-
-      .history-filters:not(.is-open) {
-        display: none;
-        height: 0;
+      @starting-style {
         opacity: 0;
+        transform: translateY(calc(var(--rise) * -1));
       }
     }
-  }
 
-  @supports (anchor-name: --a) {
-    @media (prefers-reduced-motion: no-preference) {
-      .radio-seg {
-        position: relative;
-        isolation: isolate;
-      }
+    .radio-seg > label > span,
+    .radio-seg.goal-mode > button > span,
+    .radio-seg.kind-seg > button > span {
+      position: relative;
+      z-index: 0;
+      isolation: isolate;
+    }
 
-      .radio-seg input:checked + span,
-      .radio-seg.goal-mode > button[aria-pressed='true'] > span {
-        anchor-name: --seg-on;
-        background: transparent;
-      }
+    .radio-seg > label > span::before,
+    .radio-seg.goal-mode > button > span::before,
+    .radio-seg.kind-seg > button > span::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      background: var(--text);
+      opacity: 0;
+      transform: scale(0.94);
+      transition:
+        opacity var(--dur-ui) var(--ease-out),
+        transform var(--dur-ui) var(--spring);
+    }
 
-      .radio-seg::before {
-        content: '';
-        position: absolute;
-        z-index: -1;
-        position-anchor: --seg-on;
-        inset: anchor(top) anchor(right) anchor(bottom) anchor(left);
-        border-radius: var(--radius-pill);
-        background: var(--text);
-        transition:
-          left 0.45s var(--spring),
-          right 0.45s var(--spring);
-      }
+    .radio-seg input:checked + span,
+    .radio-seg.goal-mode > button[aria-pressed='true'] > span,
+    .radio-seg.kind-seg > button[aria-pressed='true'] > span {
+      background: transparent;
+    }
+
+    .radio-seg input:checked + span::before,
+    .radio-seg.goal-mode > button[aria-pressed='true'] > span::before,
+    .radio-seg.kind-seg > button[aria-pressed='true'] > span::before {
+      opacity: 1;
+      transform: scale(1);
     }
   }
 
@@ -2505,7 +2489,8 @@
     border-radius: var(--radius-xs) var(--radius-xs) 2px 2px;
     background: var(--text-2);
     opacity: 0.45;
-    transition: height 0.5s var(--ease-out), opacity 0.2s ease, background-color var(--dur-ui) ease;
+    transform-origin: bottom;
+    transition: transform 0.5s var(--ease-out), opacity 0.2s ease, background-color var(--dur-ui) ease;
   }
 
   .trend-bar.on .trend-fill {

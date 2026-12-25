@@ -64,6 +64,7 @@ const LiquidWell = ({ level }) => {
     let dpr = 1;
     let dragX = null;
     let color = '';
+    let sheen = 'oklch(96% 0.017 92deg / 30%)';
     let rgb = [216, 196, 154];
 
     const draw = () => {
@@ -101,7 +102,7 @@ const LiquidWell = ({ level }) => {
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
       ctx.stroke(surface);
-      ctx.strokeStyle = 'oklch(96% 0.017 92deg / 30%)';
+      ctx.strokeStyle = sheen;
       ctx.lineWidth = 1;
       ctx.save();
       ctx.translate(0, 1.5);
@@ -133,6 +134,7 @@ const LiquidWell = ({ level }) => {
       height = well.clientHeight;
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       color = getComputedStyle(canvas).color;
+      sheen = getComputedStyle(well).getPropertyValue('--well-sheen').trim() || sheen;
       rgb = resolveRgb(color) || rgb;
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);

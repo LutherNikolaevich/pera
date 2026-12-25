@@ -223,6 +223,14 @@
     --wash-10: oklch(96% 0.017 92deg / 10%);
     --wash-18: oklch(96% 0.017 92deg / 18%);
     --wash-danger: oklch(71.4% 0.142 28deg / 12%);
+    --wash-danger-soft: oklch(72% 0.141 30deg / 8%);
+    --wash-sun: oklch(83% 0.06 85.5deg / 14%);
+    --well-fill-bottom: oklch(83% 0.06 85.5deg / 8%);
+    --well-fill-top: oklch(83% 0.06 85.5deg / 24%);
+    --well-sheen: oklch(96% 0.017 92deg / 30%);
+    --well-glow: oklch(83% 0.06 85.5deg / 22%);
+    --amount-placeholder: oklch(78% 0.061 85.5deg / 75%);
+    --row-line: var(--line);
     --rim-1: oklch(96% 0.017 92deg / 14%);
     --rim-2: oklch(96% 0.017 92deg / 5%);
     --highlight: oklch(100% 0 0deg / 50%);
@@ -231,9 +239,12 @@
     --backdrop: oklch(17% 0.017 168deg / 55%);
     --backdrop-soft: oklch(17% 0.017 168deg / 60%);
     --backdrop-strong: oklch(17% 0.017 168deg / 66%);
+    --shadow-color-20: oklch(0% 0 0deg / 20%);
+    --shadow-color-25: oklch(0% 0 0deg / 25%);
     --shadow-color-30: oklch(0% 0 0deg / 30%);
     --shadow-color-35: oklch(0% 0 0deg / 35%);
     --shadow-color-40: oklch(0% 0 0deg / 40%);
+    --shadow-color-50: oklch(0% 0 0deg / 50%);
     --shadow-color-55: oklch(0% 0 0deg / 55%);
     --shadow-color-60: oklch(0% 0 0deg / 60%);
     --text-nano: 0.8125rem;
@@ -271,9 +282,9 @@
     --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
     --shadow-float:
       0 1px 2px var(--shadow-color-30),
-      0 8px 16px -4px oklch(0% 0 0deg / 25%),
+      0 8px 16px -4px var(--shadow-color-25),
       0 24px 48px -12px var(--shadow-color-35);
-    --shadow-press: 0 1px 2px oklch(0% 0 0deg / 30%), 0 3px 8px -2px oklch(0% 0 0deg / 25%);
+    --shadow-press: 0 1px 2px var(--shadow-color-30), 0 3px 8px -2px var(--shadow-color-25);
     --font-ui: 'Bricolage Grotesque Variable', 'Bricolage Fallback', system-ui, -apple-system, 'Segoe UI', sans-serif;
     --font-stamp: 'Bricolage Grotesque Variable', 'Bricolage Fallback', system-ui, sans-serif;
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -793,7 +804,7 @@
     position: absolute;
     inset: 0;
     z-index: -1;
-    background: linear-gradient(to top, oklch(83% 0.06 85.5deg / 8%), oklch(83% 0.06 85.5deg / 24%));
+    background: linear-gradient(to top, var(--well-fill-bottom), var(--well-fill-top));
     transform-origin: bottom;
     transform: scaleY(var(--level, 0));
     transition: transform 0.75s var(--spring-soft);
@@ -806,8 +817,8 @@
     z-index: -1;
     background: linear-gradient(
       to bottom,
-      oklch(96% 0.017 92deg / 30%) 2px 3px,
-      oklch(83% 0.06 85.5deg / 22%) 3px,
+      var(--well-sheen) 2px 3px,
+      var(--well-glow) 3px,
       transparent 14px
     );
     border-top: 2px solid var(--sun);
@@ -976,6 +987,7 @@
     display: block;
     overflow: hidden;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 
   .ledger:not(:has(.ledger-row, .ledger-head, .ledger-empty)) {
@@ -2553,7 +2565,7 @@
 
   @media (hover: hover) and (pointer: fine) {
     .btn.danger:hover {
-      background: oklch(72% 0.141 30deg / 8%);
+      background: var(--wash-danger-soft);
     }
   }
 
@@ -3348,7 +3360,7 @@
     white-space: nowrap;
     box-shadow:
       inset 0 1px 0 var(--highlight),
-      inset 0 -2px 3px oklch(28% 0.037 166deg / 10%),
+      inset 0 -2px 3px var(--shade-ground),
       var(--shadow-float);
     animation: dock-in 0.5s var(--spring) both;
   }
@@ -3719,13 +3731,14 @@
     --rim-soft: var(--rim-2);
     --highlight: rgb(255 255 255 / 50%);
     --highlight-soft: rgb(255 255 255 / 40%);
+    --row-line: #e3e3e3;
     --grain: none;
   }
 
   html,
   body {
-    background: #fff !important;
-    color: #111;
+    background: var(--ground) !important;
+    color: var(--fg);
   }
 
   body {
@@ -3769,16 +3782,16 @@
   }
 
   .card {
-    background: #fff !important;
-    border: 1px solid #ccc;
+    background: var(--panel) !important;
+    border: 1px solid var(--panel-line);
     border-radius: 0.5rem;
     box-shadow: none !important;
     break-inside: avoid;
   }
 
   .slip {
-    background: #fff !important;
-    border: 1px solid #ccc;
+    background: var(--panel) !important;
+    border: 1px solid var(--panel-line);
     box-shadow: none !important;
     break-inside: avoid;
   }
@@ -3787,7 +3800,7 @@
   .intro-well {
     min-height: 0;
     padding: 0.75rem 0.875rem 0.625rem;
-    background: #fff !important;
+    background: var(--ground) !important;
     box-shadow: none !important;
   }
 
@@ -3831,7 +3844,7 @@
 
   .ledger-row,
   .list-row {
-    border-bottom: 1px solid #e3e3e3;
+    border-bottom: 1px solid var(--row-line);
   }
 
   .donut,
