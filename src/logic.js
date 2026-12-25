@@ -5,6 +5,16 @@ export const round2 = (n) => Math.round(n * 100) / 100;
 
 export const has = (v) => v !== undefined && v !== null;
 
+export const moneyFitKey = (full, width) => `${String(full || '').replace(/\d/g, '0')}|${Math.round(Number(width) || 0)}`;
+
+export const nextMoneyFit = (prev, { key, tier, scrollWidth, clientWidth, maxTiers = 3 }) => {
+  if (!(clientWidth > 0) || tier >= maxTiers) return prev;
+  if (scrollWidth <= clientWidth + 0.5) return prev;
+  const nextTier = Math.min(maxTiers, tier + 1);
+  if (prev.key === key && prev.tier >= nextTier) return prev;
+  return { key, tier: nextTier };
+};
+
 export const byWhen = (a, b) =>
   (b.date || '').localeCompare(a.date || '') ||
   (parseEntryClock(b) || '').localeCompare(parseEntryClock(a) || '') ||
