@@ -711,6 +711,7 @@ export default function App() {
   const addSheetRef = useRef(null);
   const loanSheetRef = useRef(null);
   const [addSheetClosing, setAddSheetClosing] = useState(false);
+  const [loanSheetClosing, setLoanSheetClosing] = useState(false);
   const [addSheetKind, setAddSheetKind] = useState('account');
   const [fabOpen, setFabOpen] = useState(false);
   const [fabLeaving, setFabLeaving] = useState(false);
@@ -774,6 +775,11 @@ export default function App() {
     canDrag: () => true,
     reducedMotion: prefersReducedMotion,
     onGrab: cancelAddSheetFocus
+  });
+  const loanSheetMotion = useSheetMotion(loanSheetRef, setLoanSheetClosing, {
+    canDrag: () => true,
+    reducedMotion: prefersReducedMotion,
+    haptic: () => buzz(8)
   });
   const [scrolled, setScrolled] = useState(false);
   const [todayStr, setTodayStr] = useState(getLocalTodayStr);
@@ -1636,9 +1642,18 @@ export default function App() {
     const el = loanSheetRef.current;
     if (!el) return;
     if (editingLoan) {
-      if (!el.open) el.showModal();
-      if (rowEdit?.pay) requestAnimationFrame(() => el.querySelector('input[name="paid"]')?.focus());
+      if (!el.open) {
+        setLoanSheetClosing(false);
+        loanSheetMotion.reset();
+        el.showModal();
+      }
+      if (rowEdit?.pay) {
+        requestAnimationFrame(() => {
+          if (el.open && !loanSheetMotion.isInteracting()) el.querySelector('input[name="paid"]')?.focus();
+        });
+      }
     } else if (el.open) {
+      loanSheetMotion.reset();
       el.close();
     }
   }, [editingLoan?.id, rowEdit?.pay]);
@@ -2778,13 +2793,19 @@ export default function App() {
   };
 
   const openLoanSheet = (debt, pay = false) => {
+    setLoanSheetClosing(false);
+    loanSheetMotion.reset();
     setPayEdit(null);
     setRowEdit({ list: 'debts', id: debt.id, ...(pay ? { pay: true } : {}) });
   };
 
   const closeLoanSheet = () => {
-    setPayEdit(null);
-    setRowEdit(null);
+    const clear = () => {
+      setPayEdit(null);
+      setRowEdit((r) => (r?.list === 'debts' ? null : r));
+    };
+    if (loanSheetRef.current?.open) loanSheetMotion.close(clear);
+    else clear();
   };
 
   const settleDebt = (debt, paid, message, accountId = debt.accountId) => {
@@ -4201,10 +4222,10 @@ export default function App() {
                 setFabOpen(false);
                 openAddSheet('goal');
               }}
-              aria-label="New savings goal"
+              aria-label="New goal"
             >
               <PiggyBank size={20} strokeWidth={2} aria-hidden="true" />
-              <span>Savings goals</span>
+              <span>New goal</span>
             </button>
           </div>
         </>
@@ -5096,17 +5117,16 @@ export default function App() {
                       </span>
                       <div className="subs-toggle" role="group" aria-label="Show subscription total by">
                         {[
-                          ['mo', 'Monthly', 'Monthly'],
-                          ['yr', 'Yearly', 'Yearly']
-                        ].map(([mode, shortLabel, label]) => (
+                          ['mo', 'Monthly'],
+                          ['yr', 'Yearly']
+                        ].map(([mode, label]) => (
                           <button
                             key={mode}
                             type="button"
                             aria-pressed={subTotalMode === mode}
                             onClick={() => setSubTotalMode(mode)}
                           >
-                            {shortLabel}
-                            <span className="sr-only"> {label}</span>
+                            {label}
                           </button>
                         ))}
                       </div>
@@ -5120,7 +5140,7 @@ export default function App() {
                       const next = nextBillDate(sub, todayStr);
                       const meta = [
                         sub.paused
-                          ? 'Paused'
+                          ? ''
                           : next
                             ? `Next ${shortDay(next)}`
                             : sub.billingDay
@@ -5131,7 +5151,7 @@ export default function App() {
                         .filter(Boolean)
                         .join(' · ');
                       return (
-                        <li key={sub.id} data-row={sub.id}>
+                        <li key={sub.id} data-row={sub.id} className={sub.paused ? 'sub-row is-paused' : 'sub-row'}>
                           {editingThis ? (
                             <form className="row-edit" onSubmit={(e) => saveSub(e, sub)}>
                               <label className="field grow">
@@ -5180,10 +5200,13 @@ export default function App() {
                                 type="button"
                                 className="row-open"
                                 onClick={() => setRowEdit({ list: 'subscriptions', id: sub.id })}
-                                aria-label={`Edit ${sub.name}, ${fmt(sub.cost)} a month`}
+                                aria-label={`Edit ${sub.name}, ${fmt(sub.cost)} a month${sub.paused ? ', paused' : ''}`}
                               >
                                 <span className="grow">
-                                  {sub.name}
+                                  <span className="sub-title">
+                                    <span>{sub.name}</span>
+                                    {sub.paused && <span className="sub-badge">Paused</span>}
+                                  </span>
                                   {meta && <small className="muted">{meta}</small>}
                                 </span>
                                 <span className="num">{fmt(sub.cost)}</span>
@@ -5326,7 +5349,7 @@ export default function App() {
                   <p className="card-empty">Cash is tracked here. Add a bank or e-wallet to track those too.</p>
                 )}
               </div>
-              <div className="radio-seg account-tabs" role="group" aria-label="Accounts sections">
+              <div className="account-tabs" role="group" aria-label="Accounts sections">
                 {[
                   ['balances', 'Balances'],
                   ['transfers', 'Transfers'],
@@ -5351,8 +5374,7 @@ export default function App() {
                     <dd className={sumBalances() < 0 ? 'neg' : 'pos'}><Money value={sumBalances()} sym={sym} /></dd>
                     {overdraftAccounts.length > 0 && (
                       <p className="accounts-deficit-note">
-                        Net of {overdraftAccounts.length === 1 ? `${overdraftAccounts[0].name} deficit` : 'overdrawn accounts'}:
-                        {' '}<span className="num">{fmt(beforeDeficit)}</span>
+                        Excluding overdrawn accounts: <span className="num">{fmt(beforeDeficit)}</span>
                       </p>
                     )}
                   </div>
@@ -5381,6 +5403,8 @@ export default function App() {
                   {accountRows.map((acc) => {
                     const editingThis = rowEdit?.list === 'accounts' && rowEdit.id === acc.id;
                     const live = acc.live;
+                    const canTransferIn =
+                      live < 0 && (!acc.isCashRow || accounts.some((a) => balanceOf(a) >= Math.abs(live)));
                     const editPresets = ACCOUNT_PRESETS[editAccountType] || ACCOUNT_PRESETS.bank;
                     const rowKey = acc.isCashRow ? 'cash' : acc.id;
                     return (
@@ -5504,21 +5528,6 @@ export default function App() {
                               {acc.isCashRow ? 'Cash' : accountTypeLabel(acc.type)}
                             </span>
                             <span className={`acct-balance ${live < 0 ? 'neg' : ''}`}>
-                              {live < 0 && (
-                                <span
-                                  className="overdraft-flag"
-                                  tabIndex={0}
-                                  aria-describedby={`od-${rowKey}`}
-                                  aria-label={`${acc.name} is overdrawn`}
-                                >
-                                  <TriangleAlert size={16} strokeWidth={2.25} aria-hidden="true" />
-                                  <span className="overdraft-pop" id={`od-${rowKey}`} role="tooltip">
-                                    {acc.isCashRow
-                                      ? 'Cash is below zero. Add cash or correct the balance.'
-                                      : `${acc.name} is below zero. Transfer money in to clear it.`}
-                                  </span>
-                                </span>
-                              )}
                               <Money value={live} sym={sym} />
                             </span>
                             <div
@@ -5564,7 +5573,7 @@ export default function App() {
                                 >
                                   View entries
                                 </button>
-                                {live < 0 && (!acc.isCashRow || accounts.some((a) => balanceOf(a) >= Math.abs(live))) && (
+                                {canTransferIn && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -5620,6 +5629,32 @@ export default function App() {
                                 )}
                               </div>
                             </div>
+                            {live < 0 && (
+                              <button
+                                type="button"
+                                className="overdraft-warn"
+                                onClick={() => {
+                                  if (canTransferIn) {
+                                    const donor = accounts.find((a) => a.id !== acc.id && balanceOf(a) >= Math.abs(live));
+                                    openAddSheet('transfer', {
+                                      fromId: donor?.id ?? null,
+                                      toId: acc.isCashRow ? null : acc.id,
+                                      amount: round2(Math.abs(live))
+                                    });
+                                  } else {
+                                    startEditAccount(acc);
+                                  }
+                                }}
+                                aria-label={
+                                  canTransferIn
+                                    ? `${acc.name} is overdrawn. Transfer ${fmt(Math.abs(live))} in to clear.`
+                                    : `${acc.name} is overdrawn. Edit balance to clear.`
+                                }
+                              >
+                                <TriangleAlert size={16} strokeWidth={2.25} aria-hidden="true" />
+                                <span>{canTransferIn ? 'Overdrawn · Transfer in to clear' : 'Overdrawn · Edit balance'}</span>
+                              </button>
+                            )}
                           </>
                         )}
                       </li>
@@ -5628,12 +5663,29 @@ export default function App() {
                   </ul>
                 </>
               )}
-              {accountsTab === 'transfers' && hasAccounts && (
+              {accountsTab === 'transfers' && (
               <div className="transfers">
                 <div className="card-title-row">
                   <h2>Transfers</h2>
                 </div>
-                {transfersByWhen.length === 0 ? (
+                {!hasAccounts ? (
+                  <div className="empty-state">
+                    <span className="empty-state-icon" aria-hidden="true">
+                      <Wallet size={20} strokeWidth={2} />
+                    </span>
+                    <div className="empty-state-copy">
+                      <strong>No accounts to transfer between yet</strong>
+                      <p>Add a bank or e-wallet to move money between accounts and cash.</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn ink"
+                      onClick={() => openAddSheet('account')}
+                    >
+                      Add account
+                    </button>
+                  </div>
+                ) : transfersByWhen.length === 0 ? (
                   <div className="empty-state">
                     <span className="empty-state-icon" aria-hidden="true">
                       <ArrowLeftRight size={20} strokeWidth={2} />
@@ -5705,7 +5757,7 @@ export default function App() {
                         })}
                       </ul>
                 )}
-                {transfersByWhen.length > TRANSFERS_SHOWN && (
+                {hasAccounts && transfersByWhen.length > TRANSFERS_SHOWN && (
                       <button
                         type="button"
                         className="text-btn transfers-more"
@@ -5858,7 +5910,7 @@ export default function App() {
                               )}
                               {history.length > 0 && (
                                 <>
-                                  <h2 className="loan-sub">Set aside</h2>
+                                  <h3 className="loan-sub">Set aside</h3>
                                   <ul className="pay-list" aria-label={`Money set aside for ${goal.name}`}>
                                     {history.map((c) =>
                                       contributionEditId === c.id ? (
@@ -7022,8 +7074,13 @@ export default function App() {
 
       <dialog
         ref={loanSheetRef}
-        className="sheet loan-sheet"
+        className={`sheet loan-sheet ${loanSheetClosing ? 'closing' : ''}`}
         aria-labelledby="loan-sheet-title"
+        onClose={() => {
+          setLoanSheetClosing(false);
+          setPayEdit(null);
+          setRowEdit((r) => (r?.list === 'debts' ? null : r));
+        }}
         onCancel={(e) => {
           e.preventDefault();
           closeLoanSheet();
@@ -7032,7 +7089,13 @@ export default function App() {
       >
         {editingLoan && editingLoanSum && (
           <div className="sheet-body loan-sheet-body">
-            <div className="sheet-head loan-sheet-head">
+            <div
+              className="sheet-head loan-sheet-head"
+              onPointerDown={loanSheetMotion.onPointerDown}
+              onPointerMove={loanSheetMotion.onPointerMove}
+              onPointerUp={loanSheetMotion.onPointerUp}
+              onPointerCancel={loanSheetMotion.onPointerCancel}
+            >
               <span className="sheet-grip" aria-hidden="true" />
               <div className="loan-sheet-heading">
                 <h2 id="loan-sheet-title">{editingLoan.person}</h2>
