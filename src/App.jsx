@@ -3776,9 +3776,12 @@ export default function App() {
   const [introStep, setIntroStep] = useState(1);
   const [introCurrency, setIntroCurrency] = useState('$');
   const [introAmount, setIntroAmount] = useState('');
+  const [introCarryOver, setIntroCarryOver] = useState(false);
   const [introError, setIntroError] = useState('');
   const [introSaved, setIntroSaved] = useState(null);
+  const [introOpen, setIntroOpen] = useState(false);
   const introRef = useRef(null);
+  const introPreviewOpen = introOpen && introStep === 3 && Boolean(introSaved);
   const firstRun =
     !data.prefs.onboarded &&
     !storageCorrupted &&
@@ -3791,15 +3794,18 @@ export default function App() {
     if (!firstRun || introRef.current?.open || sheetRef.current?.open || askRef.current?.open) return;
     setIntroStep(1);
     setIntroAmount('');
+    setIntroCarryOver(false);
     setIntroError('');
     setIntroSaved(null);
     setIntroCurrency(data.settings.currency || '$');
     introRef.current?.showModal();
+    setIntroOpen(true);
     requestAnimationFrame(() => introRef.current?.querySelector('.btn.ink')?.focus());
   }, [firstRun, data.settings.currency]);
 
   const skipIntro = () => {
     setData((d) => ({ ...d, prefs: { ...d.prefs, onboarded: true } }));
+    setIntroOpen(false);
     introRef.current?.close();
   };
 
@@ -3822,14 +3828,21 @@ export default function App() {
       setIntroError('That allowance is too small to spread across the days left. Enter a bigger amount, or set it up in Settings.');
       return;
     }
-    commitSettings({ currency: introCurrency, monthlyBudget: introMonthly, dailyBudget: introDaily });
+    commitSettings({
+      currency: introCurrency,
+      monthlyBudget: introMonthly,
+      dailyBudget: introDaily,
+      carryOver: introCarryOver
+    });
+    setSettingsFormKey((k) => k + 1);
     setData((d) => ({ ...d, prefs: { ...d.prefs, onboarded: true } }));
-    setIntroSaved({ currency: introCurrency, daily: introDaily });
+    setIntroSaved({ currency: introCurrency, daily: introDaily, carryOver: introCarryOver });
     setIntroError('');
     setIntroStep(3);
   };
 
   const leaveIntro = (logFirst) => {
+    setIntroOpen(false);
     introRef.current?.close();
     if (logFirst) openSheet();
   };
@@ -4548,8 +4561,9 @@ export default function App() {
           {view === 'today' && (
             <>
               <div className="today-col">
-                <section className="card day-card" aria-labelledby="today-label">
+                <section className="card day-card" aria-labelledby={introPreviewOpen ? undefined : 'today-label'}>
                   <div className="today">
+                    {!introPreviewOpen && (
                     <div className={`well ${showWell && isNeg ? 'debt' : ''}`} style={{ '--level': wellLevel }}>
                     {showWell && wellReady && (
                       <React.Suspense fallback={null}>
@@ -4594,6 +4608,7 @@ export default function App() {
                       </>
                     )}
                     </div>
+                    )}
                     {hasDaily ? (
                       <>
                         <p className="sr-only">{summaryLabel}.</p>
@@ -7044,6 +7059,7 @@ export default function App() {
         ref={introRef}
         className="sheet intro"
         aria-labelledby="intro-title"
+        onClose={() => setIntroOpen(false)}
         onCancel={(e) => {
           e.preventDefault();
           skipIntro();
@@ -7067,6 +7083,9 @@ export default function App() {
 
           {introStep === 1 && (
             <>
+              <p className="intro-lead">
+                Enter your monthly allowance and pera splits it into one clear number you can spend today.
+              </p>
               <div className="sheet-foot">
                 <button
                   type="button"
@@ -7130,6 +7149,21 @@ export default function App() {
                   ? `That's about ${introMoney(introDaily)} a day until ${periodLastDay}.`
                   : 'Enter your allowance to see your daily number.'}
               </p>
+              <div className="intro-carry">
+                <label className="intro-toggle">
+                  <input
+                    type="checkbox"
+                    name="carryOver"
+                    checked={introCarryOver}
+                    onChange={(e) => setIntroCarryOver(e.target.checked)}
+                    aria-describedby="intro-carry-help"
+                  />
+                  <span>Carry over</span>
+                </label>
+                <p id="intro-carry-help" className="hint">
+                  Off by default so each day starts fresh. Turn on to roll unspent money and overspending into tomorrow.
+                </p>
+              </div>
               {introError && (
                 <p className="hint intro-error" role="alert">
                   {introError}
@@ -7156,7 +7190,9 @@ export default function App() {
           {introStep === 3 && introSaved && (
             <>
               <p className="intro-lead">
-                Here's your daily number for the rest of this month. You can turn carry over on in settings.
+                {introSaved.carryOver
+                  ? "Here's your daily number for the rest of this month. Unspent money and overspending will carry over, and you can change this anytime in Settings."
+                  : "Here's your daily number for the rest of this month. Each day starts fresh, and you can turn carry over on anytime in Settings."}
               </p>
               <div className="well intro-well" style={{ '--level': '1' }}>
                 <span className="intro-label">You can spend today</span>
