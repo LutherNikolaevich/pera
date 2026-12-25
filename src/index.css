@@ -304,7 +304,6 @@
   html {
     background: var(--ground);
     -webkit-text-size-adjust: 100%;
-    touch-action: pan-x pan-y;
     overscroll-behavior-y: contain;
     scrollbar-color: var(--control-border) var(--ground-deep);
     scroll-padding-top: calc(4.5rem + env(safe-area-inset-top, 0px));
@@ -321,9 +320,6 @@
     line-height: 1.45;
     -webkit-font-smoothing: antialiased;
     -webkit-tap-highlight-color: transparent;
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-touch-callout: none;
     overflow-x: hidden;
     font-variant-numeric: tabular-nums;
   }
@@ -537,7 +533,7 @@
     max-width: 35rem;
     margin: 0 auto;
     padding: 0 1rem calc(var(--nav-h) + 6rem + var(--safe-b));
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
   }
 
   .app.view-settings {
@@ -683,7 +679,7 @@
     flex-direction: column;
     gap: var(--space-4);
     min-width: 0;
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
     view-transition-name: pane;
   }
 
@@ -828,7 +824,7 @@
   }
 
   .well.live {
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -1192,7 +1188,7 @@
 
   .row-gesture {
     position: relative;
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
 
     --row-action-width: 5.25rem;
     --row-swipe: 0px;
@@ -1777,7 +1773,7 @@
   }
 
   .cat-scroll-body {
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
   }
 
   .cat-layout {
@@ -3339,7 +3335,7 @@
     --tab-radius: 1.125rem;
 
     animation: nav-in 0.6s var(--spring-soft) both;
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
   }
 
   .nav-surface {
@@ -3376,7 +3372,7 @@
     position: relative;
     z-index: 1;
     isolation: isolate;
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
     flex: 1 1 0;
     min-width: 0;
     display: flex;

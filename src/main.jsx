@@ -12,14 +12,11 @@ initConsent();
 
 document.querySelector('link[data-deferred-css]')?.setAttribute('media', 'all');
 
-for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
-  document.addEventListener(type, (event) => event.preventDefault());
-}
-
-const TEXT_ENTRY = 'input, textarea, select, [contenteditable], [contenteditable] *';
+const NO_TOUCH_CALLOUT =
+  'button, a, .chip, .radio-seg label, .sort-seg label, .bottom-nav, .fab, .row-gesture, .well.live.stirring, img, svg, canvas';
 document.addEventListener('contextmenu', (event) => {
   if (event.pointerType !== 'touch') return;
-  if (event.target instanceof Element && event.target.closest(TEXT_ENTRY)) return;
+  if (!(event.target instanceof Element) || !event.target.closest(NO_TOUCH_CALLOUT)) return;
   event.preventDefault();
 });
 
