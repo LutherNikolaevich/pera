@@ -2756,6 +2756,11 @@
     border-top: 1px solid var(--panel-line);
   }
 
+  .account-row.is-overdraft {
+    flex-wrap: wrap;
+    padding-block: var(--space-2);
+  }
+
   @media (width <= 359px) {
     .account-row {
       display: grid;
@@ -2780,6 +2785,10 @@
     .acct-actions {
       grid-column: 3;
       grid-row: 2;
+    }
+
+    .overdraft-warn {
+      grid-column: 1 / -1;
     }
   }
 
@@ -2841,58 +2850,35 @@
     white-space: nowrap;
   }
 
-  .overdraft-flag {
-    position: relative;
-    display: inline-grid;
-    place-items: center;
+  .overdraft-warn {
+    flex: 1 0 100%;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    min-height: 3rem;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid color-mix(in oklab, var(--red) 45%, transparent);
+    border-radius: var(--radius-sm);
+    background: var(--ground);
     color: var(--red);
-    border-radius: 50%;
-    cursor: help;
+    font-size: var(--text-label);
+    font-weight: 600;
+    line-height: 1.3;
+    text-align: start;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-ui) ease;
   }
 
-  .overdraft-flag:focus-visible {
-    outline: 2px solid var(--red);
+  .overdraft-warn:focus-visible {
+    outline: 2px solid var(--text);
     outline-offset: 2px;
   }
 
-  .overdraft-pop {
-    position: absolute;
-    inset-inline-end: -0.25rem;
-    bottom: calc(100% + var(--space-2));
-    z-index: 8;
-    width: 15rem;
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--panel-line);
-    border-radius: var(--radius-sm);
-    background: var(--ground-deep);
-    box-shadow: var(--shadow-float);
-    color: var(--text);
-    font-size: var(--text-label);
-    font-weight: 500;
-    line-height: 1.4;
-    text-align: start;
-    white-space: normal;
-    opacity: 0;
-    visibility: hidden;
-    translate: 0 0.25rem;
-    pointer-events: none;
-    transition:
-      opacity var(--dur-ui) ease,
-      translate var(--dur-ui) ease,
-      visibility var(--dur-ui) ease;
-  }
-
-  .overdraft-flag:focus-visible .overdraft-pop {
-    opacity: 1;
-    visibility: visible;
-    translate: 0;
-  }
-
   @media (hover: hover) and (pointer: fine) {
-    .overdraft-flag:hover .overdraft-pop {
-      opacity: 1;
-      visibility: visible;
-      translate: 0;
+    .overdraft-warn:hover {
+      background: var(--wash-4);
     }
   }
 
