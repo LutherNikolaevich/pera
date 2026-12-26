@@ -61,13 +61,24 @@ test('prepareBackupPayload handles empty, valid JSON, and corrupt raw strings', 
   assert.equal(prepareBackupPayload('{corrupt', '2026-12-25'), '{corrupt');
 });
 
-test('main.jsx lazy-loads App.jsx without static imports and preserves announceNewBuild', () => {
+test('main.jsx bootstraps boot.jsx and App.jsx in parallel below 1000px without static heavy imports', () => {
   const main = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
+  const boot = readFileSync(new URL('../src/boot.jsx', import.meta.url), 'utf8');
   assert.doesNotMatch(main, /import\s+[\s\S]*?from\s+['"]\.\/App\.jsx['"]/);
-  assert.match(main, /const App = React\.lazy\(\(\) => import\('\.\/App\.jsx'\)\);/);
-  assert.match(main, /<React\.Suspense[\s\S]*?<App \/>[\s\S]*?<\/React\.Suspense>/);
+  assert.doesNotMatch(main, /import\s+[\s\S]*?from\s+['"]react['"]/);
+  assert.doesNotMatch(main, /import\s+[\s\S]*?from\s+['"]react-dom\/client['"]/);
+  assert.doesNotMatch(main, /import\s+[\s\S]*?from\s+['"]\.\/DesktopGate\.jsx['"]/);
+  assert.match(main, /DESKTOP_QUERY/);
+  assert.match(main, /Promise\.all\(\[import\('\.\/boot\.jsx'\),\s*loadApp\(\)\]\)/);
   assert.match(main, /import \{ announceNewBuild \} from '\.\/buildUpdate\.js';/);
   assert.match(main, /controllerchange[\s\S]*?announceNewBuild\(\)/);
+
+  assert.doesNotMatch(boot, /import\s+[\s\S]*?from\s+['"]\.\/App\.jsx['"]/);
+  assert.match(boot, /React\.lazy\(loadApp\)/);
+  assert.match(boot, /<React\.Suspense[\s\S]*?<AppComponent \/>[\s\S]*?<\/React\.Suspense>/);
+  assert.match(boot, /ErrorBoundary/);
+  assert.match(boot, /DesktopGate/);
+  assert.match(boot, /ConsentBanner/);
 });
 
 test('DesktopGate uses plain language, conditional backup export, and never imports App.jsx', () => {

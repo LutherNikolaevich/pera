@@ -65,8 +65,14 @@ export const serveDist = async (distDir = resolve('dist')) => {
         res.writeHead(404).end('Not found');
         return;
       }
+      const cacheControl = wanted.startsWith('/assets/')
+        ? 'public, max-age=31536000, immutable'
+        : wanted === '/' || wanted === '/index.html' || wanted === '/sw.js' || wanted === '/manifest.json'
+          ? 'public, max-age=0, must-revalidate'
+          : 'public, max-age=3600';
       res.writeHead(200, {
         'Content-Type': TYPES[extname(file)] || 'application/octet-stream',
+        'Cache-Control': cacheControl,
         ...(asset.encoding ? { 'Content-Encoding': asset.encoding } : {})
       });
       res.end(asset.body);
@@ -187,6 +193,7 @@ await page.addInitScript(() => {
 
 await page.goto(url, { waitUntil: 'load' });
 await page.waitForTimeout(2500);
+const firstVisitRequests = requests.slice();
 
 const report = await page.evaluate(() => {
   const nav = performance.getEntriesByType('navigation')[0];
@@ -265,7 +272,6 @@ for (const tag of html.match(/<(?:script|link)\b[^>]*>/g) || []) {
   }
 }
 
-const firstVisitRequests = requests.slice();
 const awayUrl = new URL('__away.html', url).href;
 await page.goto(url, { waitUntil: 'load' });
 await page.waitForTimeout(600);

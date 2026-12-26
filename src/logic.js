@@ -157,6 +157,8 @@ export const readMigratedStorage = (storage, nextKey, legacyKey) => {
   }
 };
 
+const vtState = new WeakMap();
+
 export const runViewTransition = (
   kind,
   commit,
@@ -167,19 +169,26 @@ export const runViewTransition = (
     return Promise.resolve();
   }
   const root = doc.documentElement;
-  const prev = root.dataset.vt;
+  const state = vtState.get(root) || { seq: 0, active: 0, base: undefined };
+  if (state.active === 0) state.base = root.dataset.vt;
+  const id = ++state.seq;
+  state.active += 1;
+  vtState.set(root, state);
   root.dataset.vt = kind;
-  const restore = () => {
-    if (prev) root.dataset.vt = prev;
+  const cleanup = () => {
+    state.active = Math.max(0, state.active - 1);
+    if (state.active === 0) vtState.delete(root);
+    if (state.seq !== id) return;
+    if (state.base) root.dataset.vt = state.base;
     else delete root.dataset.vt;
   };
   try {
     const transition = doc.startViewTransition(() => flush(commit));
     transition.ready?.catch(() => {});
     transition.updateCallbackDone?.catch(() => {});
-    return transition.finished.catch(() => {}).then(restore);
+    return transition.finished.catch(() => {}).then(cleanup);
   } catch {
-    restore();
+    cleanup();
     commit();
     return Promise.resolve();
   }

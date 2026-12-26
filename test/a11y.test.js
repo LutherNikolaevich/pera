@@ -87,6 +87,74 @@ test('runViewTransition swallows aborted transition rejections and restores data
   }
 });
 
+test('runViewTransition handles overlapping transitions without restoring stale dataset.vt', async () => {
+  const deferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
+
+  const rejections = [];
+  const onRejection = (reason) => rejections.push(reason);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const tA = deferred();
+    const tB = deferred();
+    const queue = [tA, tB];
+    const doc = {
+      documentElement: { dataset: {} },
+      startViewTransition: (cb) => {
+        cb();
+        const d = queue.shift();
+        return {
+          ready: Promise.resolve(),
+          updateCallbackDone: Promise.resolve(),
+          finished: d.promise
+        };
+      }
+    };
+
+    const pA = runViewTransition('nav', () => {}, { doc });
+    const pB = runViewTransition('rows', () => {}, { doc });
+    assert.equal(doc.documentElement.dataset.vt, 'rows');
+
+    tA.reject(new Error('AbortError'));
+    await pA;
+    await flushMicrotasks();
+    assert.equal(doc.documentElement.dataset.vt, 'rows');
+
+    tB.resolve();
+    await pB;
+    await flushMicrotasks();
+    assert.equal(doc.documentElement.dataset.vt, undefined);
+
+    const tC = deferred();
+    const tD = deferred();
+    queue.push(tC, tD);
+    const pC = runViewTransition('nav', () => {}, { doc });
+    const pD = runViewTransition('swipe', () => {}, { doc });
+    assert.equal(doc.documentElement.dataset.vt, 'swipe');
+
+    tD.resolve();
+    await pD;
+    await flushMicrotasks();
+    assert.equal(doc.documentElement.dataset.vt, undefined);
+
+    tC.resolve();
+    await pC;
+    await flushMicrotasks();
+    assert.equal(doc.documentElement.dataset.vt, undefined);
+    assert.equal(rejections.length, 0);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+  }
+});
+
 test('mobile pinch-to-zoom and body text selection are allowed while controls stay protected', () => {
   const html = read('../index.html');
   const css = read('../src/index.css');

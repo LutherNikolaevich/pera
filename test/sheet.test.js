@@ -105,3 +105,27 @@ test('Log Entry footer stays on one row at narrow widths with compact secondary 
   assert.match(secondary, /min-height:\s*3rem\b/);
   assert.match(secondary, /margin-inline-end:\s*0\b/);
 });
+
+test('programmatic sheet close avoids rAF spring, drops backdrop blur, and gates canDrag to <= 639px', () => {
+  const sheetMotion = readFileSync(new URL('../src/useSheetMotion.js', import.meta.url), 'utf8');
+  const closeStart = sheetMotion.indexOf('const close = (after) => {');
+  const closeEnd = sheetMotion.indexOf('const onPointerDown = (e) => {', closeStart);
+  const closeBody = sheetMotion.slice(closeStart, closeEnd);
+  assert.doesNotMatch(closeBody, /runSpring\(/);
+  assert.match(closeBody, /el\.animate\(/);
+  assert.ok(closeBody.indexOf('readY(el)') < closeBody.indexOf('setClosing(true)'));
+
+  const finalizeStart = sheetMotion.indexOf('const finalize = (el, after) => {');
+  const finalizeEnd = sheetMotion.indexOf('const runSpring =', finalizeStart);
+  const finalizeBody = sheetMotion.slice(finalizeStart, finalizeEnd);
+  assert.ok(finalizeBody.indexOf('el.close()') < finalizeBody.indexOf('clearTimers()'));
+
+  const backdropClosing = rule('.sheet.closing::backdrop {');
+  assert.match(backdropClosing, /backdrop-filter:\s*none;/);
+  assert.match(backdropClosing, /-webkit-backdrop-filter:\s*none;/);
+
+  const motionStart = app.indexOf('const sheetMotion = useSheetMotion(');
+  const motionBlock = app.slice(motionStart, app.indexOf('const [scrolled, setScrolled]', motionStart));
+  assert.doesNotMatch(motionBlock, /canDrag:\s*\(\)\s*=>\s*true/);
+  assert.match(app, /matchMedia\?\.\('\(max-width: 639px\)'\)\.matches/);
+});

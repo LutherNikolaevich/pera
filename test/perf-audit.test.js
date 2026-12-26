@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { moneyFitKey, nextMoneyFit } from '../src/logic.js';
 import { serveDist } from '../scripts/audit.mjs';
+import { patchInlinedCssDeps } from '../vite.config.js';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
@@ -84,6 +85,7 @@ test('MoneyFit uses bounded layout effect dependencies and tabular numerals', ()
 
 test('toasts, toggles, filters, and trend bars use composite-only transform and opacity transitions', () => {
   const deferred = read('../src/deferred.css');
+  const app = read('../src/App.jsx');
 
   const toastIn = deferred.match(/@keyframes toast-in\s*\{[\s\S]*?\n  \}/)?.[0] || '';
   const toastOut = deferred.match(/@keyframes toast-out\s*\{[\s\S]*?\n  \}/)?.[0] || '';
@@ -103,8 +105,12 @@ test('toasts, toggles, filters, and trend bars use composite-only transform and 
   );
   assert.match(
     deferred,
-    /\.trend-fill\s*\{[^}]*transform-origin:\s*bottom;[^}]*transition:\s*transform 0\.5s var\(--ease-out\),\s*opacity 0\.2s ease,\s*background-color var\(--dur-ui\) ease;/
+    /\.trend-fill\s*\{[^}]*height:\s*100%;[^}]*transform:\s*scaleY\(var\(--bar-scale,\s*0\)\);[^}]*transform-origin:\s*bottom;[^}]*transition:\s*transform 0\.5s var\(--ease-out\),\s*opacity 0\.2s ease,\s*background-color var\(--dur-ui\) ease;/
   );
+  const trendFillJsx = app.match(/<span className="trend-fill"[^>]*>/)?.[0] || '';
+  assert.ok(trendFillJsx, 'expected .trend-fill element in App.jsx');
+  assert.doesNotMatch(trendFillJsx, /\bheight:/);
+  assert.match(trendFillJsx, /'--bar-scale':\s*fillPct\s*\/\s*100/);
   assert.match(
     deferred,
     /\.radio-seg > label > span::before,[\s\S]*?transition:\s*opacity var\(--dur-ui\) var\(--ease-out\),\s*transform var\(--dur-ui\) var\(--spring\);/
@@ -142,8 +148,45 @@ test('serveDist falls back from missing .br to .gz to raw file and returns 404 o
 
     const missingRes = await requestRaw(`${local.url}missing.png`, accept);
     assert.equal(missingRes.status, 404);
+
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(join(dir, 'assets'), { recursive: true });
+    await writeFile(join(dir, 'assets', 'app-123.js'), 'asset-js');
+    await writeFile(join(dir, 'index.html'), '<!doctype html>');
+    await writeFile(join(dir, 'sw.js'), '');
+    await writeFile(join(dir, 'manifest.json'), '{}');
+
+    const assetRes = await requestRaw(`${local.url}assets/app-123.js`, accept);
+    assert.equal(assetRes.headers['cache-control'], 'public, max-age=31536000, immutable');
+    const htmlRes = await requestRaw(`${local.url}index.html`, accept);
+    assert.equal(htmlRes.headers['cache-control'], 'public, max-age=0, must-revalidate');
+    const swRes = await requestRaw(`${local.url}sw.js`, accept);
+    assert.equal(swRes.headers['cache-control'], 'public, max-age=0, must-revalidate');
+    const manifestRes = await requestRaw(`${local.url}manifest.json`, accept);
+    assert.equal(manifestRes.headers['cache-control'], 'public, max-age=0, must-revalidate');
+    assert.equal(rawRes.headers['cache-control'], 'public, max-age=3600');
   } finally {
     local?.server.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('audit captures firstVisitRequests before taps and route walks', () => {
+  const audit = read('../scripts/audit.mjs');
+  const snapAt = audit.indexOf('const firstVisitRequests = requests.slice();');
+  const tapsAt = audit.indexOf('const taps = [');
+  assert.ok(snapAt >= 0 && tapsAt >= 0 && snapAt < tapsAt, 'firstVisitRequests should be captured before taps');
+});
+
+test('patchInlinedCssDeps strips inlined CSS references and throws if any remain', () => {
+  const inlined = new Set(['index-abc123.css']);
+  const source =
+    'const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/index-abc123.css","assets/App-xyz.js"])))=>i.map(i=>d[i]);';
+  const patched = patchInlinedCssDeps(source, inlined, 'assets/index.js');
+  assert.doesNotMatch(patched, /index-abc123\.css/);
+  assert.match(patched, /\.filter\(Boolean\)/);
+  assert.match(patched, /assets\/App-xyz\.js/);
+
+  const renamed = 'const __vite__mapDeps=(a,b=__vite__mapDeps,c=["assets/index-abc123.css"])=>a.map(x=>c[x]);';
+  assert.throws(() => patchInlinedCssDeps(renamed, inlined, 'assets/index.js'), /index-abc123\.css/);
 });

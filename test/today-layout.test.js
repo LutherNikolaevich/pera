@@ -29,11 +29,15 @@ test('toasts stay top-anchored without bottom override and animate from top', ()
   assert.match(deferredCss, /@keyframes toast-out\s*\{[^}]*translateY\(-14px\)/);
 });
 
-test('FAB and FAB actions align to the 47.5rem container edge at 640px and wider', () => {
+test('FAB and FAB actions align to the 47.5rem container edge at 640px and wider without duplicate rule', () => {
   const expected =
     /\.fab,\s*\.fab\.compact,\s*\.fab-actions\s*\{\s*left:\s*calc\(50% \+ min\(50%, 23\.75rem\) - max\(1\.5rem, env\(safe-area-inset-right, 0px\)\)\);/;
   assert.match(indexCss, expected);
-  assert.match(deferredCss, expected);
+  assert.doesNotMatch(deferredCss, expected);
+  assert.match(
+    deferredCss,
+    /@media \(width <= 639px\)\s*\{\s*\.fab\.compact,\s*\.fab-actions\s*\{\s*left:\s*calc\(100% - max\(1rem, env\(safe-area-inset-right, 0px\)\)\);/
+  );
 });
 
 test('Daylight Well header uses a flex row so date stamp never drops onto the liquid line at 320px', () => {
