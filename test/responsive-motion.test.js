@@ -130,3 +130,35 @@ test('Today Earlier ledger wraps header and carried stamps under narrow containe
   assert.match(block, /\.ledger-row\.past\s*\{[^}]*flex-wrap:\s*wrap;/);
   assert.match(block, /\.ledger-row \.mini-stamp\s*\{[^}]*max-width:\s*100%;[^}]*white-space:\s*normal;/);
 });
+
+test('segmented controls use concentric corner radii across outer tracks and inner segments', () => {
+  const ruleBody = (css, selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return css.match(new RegExp(`(?:^|\\n)  ${escaped}\\s*\\{([^}]*)\\}`))?.[1] || '';
+  };
+
+  const innerSegments = [
+    ['src/index.css', indexCss, '.kind-seg > button > span'],
+    ['src/index.css', indexCss, '.sort-seg span'],
+    ['src/index.css', indexCss, '.radio-seg > label > span'],
+    ['src/deferred.css', deferredCss, '.goal-mode > button > span'],
+    ['src/deferred.css', deferredCss, '.subs-toggle button'],
+    ['src/deferred.css', deferredCss, '.account-tabs button']
+  ];
+  for (const [file, css, selector] of innerSegments) {
+    const body = ruleBody(css, selector);
+    assert.match(body, /border-radius:\s*var\(--radius-2xl\);/, `${file} ${selector} should use --radius-2xl`);
+    assert.doesNotMatch(body, /border-radius:\s*var\(--radius-pill\);/, `${file} ${selector} should not use --radius-pill`);
+  }
+
+  const outerTracks = [
+    ['src/index.css', indexCss, '.radio-seg', /border-radius:\s*calc\(var\(--radius-2xl\) \+ var\(--space-1\)\);/],
+    ['src/index.css', indexCss, '.sort-seg', /border-radius:\s*calc\(var\(--radius-2xl\) \+ 3px\);/],
+    ['src/deferred.css', deferredCss, '.subs-toggle', /border-radius:\s*calc\(var\(--radius-2xl\) \+ 0\.1875rem \+ 1px\);/],
+    ['src/deferred.css', deferredCss, '.account-tabs', /border-radius:\s*calc\(var\(--radius-2xl\) \+ 0\.1875rem \+ 1px\);/]
+  ];
+  for (const [file, css, selector, pattern] of outerTracks) {
+    const body = ruleBody(css, selector);
+    assert.match(body, pattern, `${file} ${selector} should use concentric calc() border-radius`);
+  }
+});
