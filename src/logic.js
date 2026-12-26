@@ -1,8 +1,46 @@
 import { foldDelta } from './budget.js';
+import { parseEntryClock } from './sanitize.js';
 
 export const round2 = (n) => Math.round(n * 100) / 100;
 
 export const has = (v) => v !== undefined && v !== null;
+
+export const moneyFitKey = (full, width) => `${String(full || '').replace(/\d/g, '0')}|${Math.round(Number(width) || 0)}`;
+
+export const nextMoneyFit = (prev, { key, tier, scrollWidth, clientWidth, maxTiers = 3 }) => {
+  if (!(clientWidth > 0) || tier >= maxTiers) return prev;
+  if (scrollWidth <= clientWidth + 0.5) return prev;
+  const nextTier = Math.min(maxTiers, tier + 1);
+  if (prev.key === key && prev.tier >= nextTier) return prev;
+  return { key, tier: nextTier };
+};
+
+export const byWhen = (a, b) =>
+  (b.date || '').localeCompare(a.date || '') ||
+  (parseEntryClock(b) || '').localeCompare(parseEntryClock(a) || '') ||
+  (Number(b.id) || 0) - (Number(a.id) || 0);
+
+export const buildSheetMemory = (list, { kind = 'expense', categories = [] } = {}) => {
+  const newestFirst = list.filter((e) => !e.subId && !e.debtId).sort(byWhen);
+  const recent = [];
+  const recentKeys = new Set();
+  const notes = [];
+  const noteCategory = new Map();
+  for (const e of newestFirst) {
+    const note = (e.note || '').trim();
+    const key = `${note.toLowerCase()}|${e.category || ''}`;
+    const usable = kind === 'income' || categories.some((c) => c.name === e.category);
+    if (recent.length < 4 && usable && !recentKeys.has(key)) {
+      recentKeys.add(key);
+      recent.push(e);
+    }
+    if (note && !noteCategory.has(note.toLowerCase())) {
+      noteCategory.set(note.toLowerCase(), e.category);
+      if (notes.length < 50) notes.push(note);
+    }
+  }
+  return { recent, notes, noteCategory };
+};
 
 export const withAccount = (x, accountId) => {
   const { accountId: _old, ...rest } = x;
@@ -116,5 +154,42 @@ export const readMigratedStorage = (storage, nextKey, legacyKey) => {
     return null;
   } catch {
     return null;
+  }
+};
+
+const vtState = new WeakMap();
+
+export const runViewTransition = (
+  kind,
+  commit,
+  { doc = typeof document === 'undefined' ? null : document, flush = (fn) => fn() } = {}
+) => {
+  if (!doc || !doc.startViewTransition) {
+    commit();
+    return Promise.resolve();
+  }
+  const root = doc.documentElement;
+  const state = vtState.get(root) || { seq: 0, active: 0, base: undefined };
+  if (state.active === 0) state.base = root.dataset.vt;
+  const id = ++state.seq;
+  state.active += 1;
+  vtState.set(root, state);
+  root.dataset.vt = kind;
+  const cleanup = () => {
+    state.active = Math.max(0, state.active - 1);
+    if (state.active === 0) vtState.delete(root);
+    if (state.seq !== id) return;
+    if (state.base) root.dataset.vt = state.base;
+    else delete root.dataset.vt;
+  };
+  try {
+    const transition = doc.startViewTransition(() => flush(commit));
+    transition.ready?.catch(() => {});
+    transition.updateCallbackDone?.catch(() => {});
+    return transition.finished.catch(() => {}).then(cleanup);
+  } catch {
+    cleanup();
+    commit();
+    return Promise.resolve();
   }
 };

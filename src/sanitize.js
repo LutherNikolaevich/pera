@@ -486,7 +486,8 @@ export function sanitizeData(raw, { todayStr, currencies, defaultCategory, defau
     todayCash: migrating ? sourceTypes.includes('cash') : typeof s.todayCash === 'boolean' ? s.todayCash : true,
     todayAccountIds,
     logSubs: true,
-    cashOnlyCarry: true
+    cashOnlyCarry: true,
+    keyboardShortcuts: s.keyboardShortcuts !== false
   };
   if (s.cashOnlyCarry !== true) {
     const fixed = settings.rolloverBase + cashOnlyBaseFix(settings, expenses, income, todayStr);

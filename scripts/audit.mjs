@@ -2,7 +2,7 @@
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -16,13 +16,33 @@ const TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
   '.png': 'image/png',
+  '.ico': 'image/x-icon',
   '.svg': 'image/svg+xml'
 };
 
-const serveDist = async () => {
-  const root = resolve('dist');
+export const readDistAsset = async (file, acceptEncoding = '') => {
+  const accepts = String(acceptEncoding || '');
+  const candidates = [];
+  if (accepts.includes('br')) candidates.push({ path: `${file}.br`, encoding: 'br' });
+  if (accepts.includes('gzip')) candidates.push({ path: `${file}.gz`, encoding: 'gzip' });
+  candidates.push({ path: file, encoding: null });
+  for (const candidate of candidates) {
+    try {
+      const body = await readFile(candidate.path);
+      return { body, encoding: candidate.encoding };
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      throw err;
+    }
+  }
+  return null;
+};
+
+export const serveDist = async (distDir = resolve('dist')) => {
+  const root = resolve(distDir);
   const server = createServer(async (req, res) => {
     const wanted = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (wanted === '/__away.html') {
@@ -40,14 +60,22 @@ const serveDist = async () => {
     } catch {
     }
     try {
-      const accepts = String(req.headers['accept-encoding'] || '');
-      const encoded = accepts.includes('br') ? `${file}.br` : accepts.includes('gzip') ? `${file}.gz` : null;
-      const body = encoded ? await readFile(encoded) : await readFile(file);
+      const asset = await readDistAsset(file, req.headers['accept-encoding']);
+      if (!asset) {
+        res.writeHead(404).end('Not found');
+        return;
+      }
+      const cacheControl = wanted.startsWith('/assets/')
+        ? 'public, max-age=31536000, immutable'
+        : wanted === '/' || wanted === '/index.html' || wanted === '/sw.js' || wanted === '/manifest.json'
+          ? 'public, max-age=0, must-revalidate'
+          : 'public, max-age=3600';
       res.writeHead(200, {
         'Content-Type': TYPES[extname(file)] || 'application/octet-stream',
-        ...(encoded ? { 'Content-Encoding': encoded.endsWith('.br') ? 'br' : 'gzip' } : {})
+        'Cache-Control': cacheControl,
+        ...(asset.encoding ? { 'Content-Encoding': asset.encoding } : {})
       });
-      res.end(body);
+      res.end(asset.body);
     } catch {
       res.writeHead(404).end('Not found');
     }
@@ -56,10 +84,32 @@ const serveDist = async () => {
   return { server, url: `http://127.0.0.1:${server.address().port}/` };
 };
 
+const launchChromium = async (chromium) => {
+  try {
+    return await chromium.launch();
+  } catch (err) {
+    const candidates = [
+      process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    ].filter(Boolean);
+    for (const executablePath of candidates) {
+      try {
+        await stat(executablePath);
+        return await chromium.launch({ executablePath });
+      } catch {
+      }
+    }
+    throw err;
+  }
+};
+
+const runAudit = async () => {
+const { chromium } = await import('playwright');
 const local = value('--url', null) ? null : await serveDist();
 const url = value('--url', local?.url);
 
-const browser = await chromium.launch();
+const browser = await launchChromium(chromium);
 const context = await browser.newContext({
   viewport: { width: 390, height: 844 },
   deviceScaleFactor: 3,
@@ -79,6 +129,10 @@ cdp.on('Network.requestWillBeSent', (e) => {
     initiator: e.initiator.type,
     depth: e.initiator.type === 'parser' ? 1 : 2
   });
+});
+cdp.on('Network.responseReceived', (e) => {
+  const hit = requests.find((r) => r.requestId === e.requestId);
+  if (hit) hit.status = e.response.status;
 });
 cdp.on('Network.loadingFinished', (e) => {
   const hit = requests.find((r) => r.requestId === e.requestId);
@@ -139,6 +193,7 @@ await page.addInitScript(() => {
 
 await page.goto(url, { waitUntil: 'load' });
 await page.waitForTimeout(2500);
+const firstVisitRequests = requests.slice();
 
 const report = await page.evaluate(() => {
   const nav = performance.getEntriesByType('navigation')[0];
@@ -217,7 +272,6 @@ for (const tag of html.match(/<(?:script|link)\b[^>]*>/g) || []) {
   }
 }
 
-const firstVisitRequests = requests.slice();
 const awayUrl = new URL('__away.html', url).href;
 await page.goto(url, { waitUntil: 'load' });
 await page.waitForTimeout(600);
@@ -248,6 +302,7 @@ const scrollRestored = Math.abs(bfcache.scrollY - scrollTarget) <= 2;
 
 const origin = new URL(url).origin;
 const external = firstVisitRequests.filter((r) => /^https?:/.test(r.url) && !r.url.startsWith(origin));
+const errorResponses = firstVisitRequests.filter((r) => typeof r.status === 'number' && r.status >= 400);
 const total = firstVisitRequests.reduce((sum, r) => sum + (r.bytes || 0), 0);
 
 await browser.close();
@@ -270,6 +325,7 @@ const rows = [
   ['DOM per route', dom.map((d) => `${d.route} ${d.nodes}`).join(' · ')],
   ['DOM heaviest route', `${heaviest.route} at ${heaviest.nodes}`],
   ['Requests', `${firstVisitRequests.length} (${Math.round(total / 1024)} KB encoded)`],
+  ['Failed responses', errorResponses.length ? errorResponses.map((r) => `${r.status} ${r.url.replace(origin, '')}`).join(', ') : 'none'],
   ['Render-blocking tags', renderBlocking.length ? renderBlocking.length : 'none'],
   ['Third-party requests', external.length ? external.map((r) => r.url).join(', ') : 'none'],
   [
@@ -307,6 +363,7 @@ const failed =
   inp.worst > BUDGETS.inp ||
   missedTaps.length > 0 ||
   external.length > 0 ||
+  errorResponses.length > 0 ||
   renderBlocking.length > 0 ||
   !bfcache.restored ||
   !scrollRestored ||
@@ -316,6 +373,7 @@ for (const miss of overBudget) console.log(`    over budget: ${miss}`);
 if (!inp.count) console.log('    over budget: no interactions were measured, so INP is unproven');
 else if (inp.worst > BUDGETS.inp) console.log(`    over budget: INP ${inp.worst}ms > ${BUDGETS.inp}`);
 if (missedTaps.length) console.log(`    interaction not found: ${missedTaps.join(', ')}`);
+if (errorResponses.length) for (const r of errorResponses) console.log(`    failed response: ${r.status} ${r.url.replace(origin, '')}`);
 if (renderBlocking.length) for (const tag of renderBlocking) console.log(`    blocking: ${tag.slice(0, 140)}`);
 
 if (failed) {
@@ -325,4 +383,9 @@ if (failed) {
   process.exitCode = 1;
 } else {
   console.log('\naudit: OK');
+}
+};
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runAudit();
 }

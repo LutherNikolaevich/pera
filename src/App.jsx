@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { flushSync } from 'react-dom';
+import { announceNewBuild, hasAnnouncedNewBuild, subscribeNewBuild } from './buildUpdate.js';
 import {
   CalendarDays,
   ChartPie,
@@ -81,13 +82,18 @@ import { useNavScrub } from './useNavScrub.js';
 import {
   has,
   round2,
+  byWhen,
+  buildSheetMemory,
   withAccount,
   dropAccount,
   accountLinks,
   restoreAccount,
   applyEntryChange,
   syncDebtFromEntry,
-  readMigratedStorage
+  readMigratedStorage,
+  moneyFitKey,
+  nextMoneyFit,
+  runViewTransition as runVt
 } from './logic.js';
 import { ConsentCard } from './ConsentBanner.jsx';
 import Shell from './Shell.jsx';
@@ -239,7 +245,8 @@ const makeDefaultState = () => ({
     todayCash: true,
     todayAccountIds: [],
     logSubs: true,
-    cashOnlyCarry: true
+    cashOnlyCarry: true,
+    keyboardShortcuts: true
   },
   categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
   expenses: [],
@@ -331,11 +338,6 @@ const lastFridayStr = (todayStr) => {
   return toDateStr(d);
 };
 
-const byWhen = (a, b) =>
-  (b.date || '').localeCompare(a.date || '') ||
-  (parseEntryClock(b) || '').localeCompare(parseEntryClock(a) || '') ||
-  (Number(b.id) || 0) - (Number(a.id) || 0);
-
 const UNDO_MS = 5000;
 const TOAST_EXIT_MS = 200;
 const FAB_MENU_EXIT_MS = 160;
@@ -387,12 +389,7 @@ const setInstallPrompt = (e) => {
   installPrompt = e;
   installWatchers.forEach((fn) => fn(e));
 };
-let newBuildAnnounced = false;
-const newBuildWatchers = new Set();
-export const announceNewBuild = () => {
-  newBuildAnnounced = true;
-  newBuildWatchers.forEach((fn) => fn());
-};
+export { announceNewBuild };
 window.addEventListener('beforeinstallprompt', setInstallPrompt);
 window.addEventListener('appinstalled', () => setInstallPrompt(null));
 const IOS_NOT_INSTALLED = navigator.standalone === false;
@@ -414,27 +411,7 @@ const readUiPrefs = () => {
 
 const lastUiPrefs = readUiPrefs();
 
-const runViewTransition = (kind, commit) => {
-  if (typeof document === 'undefined' || !document.startViewTransition) {
-    commit();
-    return Promise.resolve();
-  }
-  const root = document.documentElement;
-  const prev = root.dataset.vt;
-  root.dataset.vt = kind;
-  const restore = () => {
-    if (prev) root.dataset.vt = prev;
-    else delete root.dataset.vt;
-  };
-  try {
-    const transition = document.startViewTransition(() => flushSync(commit));
-    return transition.finished.catch(() => {}).then(restore);
-  } catch {
-    restore();
-    commit();
-    return Promise.resolve();
-  }
-};
+const runViewTransition = (kind, commit) => runVt(kind, commit, { flush: flushSync });
 
 const useTweened = (target, ms = 620) => {
   const [value, setValue] = useState(target);
@@ -547,13 +524,22 @@ function MoneyFit({ parts, sym, className = '' }) {
   };
   const text = ({ value }, t) => `${sym}${shortNumber(Number(value || 0), sym, t)}`;
   const full = parts.map((p) => `${markOf(p) === '▲' ? '+' : markOf(p)}${text(p, 0)}`).join(' ');
-  const key = `${full}|${width}`;
+  const key = moneyFitKey(full, width);
   const [fit, setFit] = useState({ key, tier: 0 });
   const tier = fit.key === key ? fit.tier : 0;
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && tier < MONEY_TIERS && el.scrollWidth > el.clientWidth + 0.5) setFit({ key, tier: tier + 1 });
-  });
+    if (!el) return;
+    setFit((prev) =>
+      nextMoneyFit(prev, {
+        key,
+        tier,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        maxTiers: MONEY_TIERS
+      })
+    );
+  }, [key, tier]);
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -565,19 +551,26 @@ function MoneyFit({ parts, sym, className = '' }) {
   return (
     <span ref={ref} className={`money-fit ${className}`} title={tier > 0 ? full : undefined}>
       {tier > 0 && <span className="sr-only">{full}</span>}
-      {parts.map((p, i) => (
-        <span key={i} className={p.className} aria-hidden={tier > 0 ? 'true' : undefined}>
-          {markOf(p) && <span className="u-mark" aria-hidden="true">{markOf(p)}</span>}
-          {text(p, tier)}
-        </span>
-      ))}
+      {parts.map((p, i) => {
+        const mark = markOf(p);
+        return (
+          <span key={i} className={p.className} aria-hidden={tier > 0 ? 'true' : undefined}>
+            {mark && (
+              <span className={`u-mark${mark === '−' ? ' u-mark-neg' : ''}`} aria-hidden="true">
+                {mark}
+              </span>
+            )}
+            {text(p, tier)}
+          </span>
+        );
+      })}
     </span>
   );
 }
 
-const Money = ({ value, sym }) => {
+const Money = ({ value, sym, sign }) => {
   const tweened = useTweened(value);
-  return <MoneyFit sym={sym} parts={[{ value: tweened }]} />;
+  return <MoneyFit sym={sym} parts={[{ value: tweened, sign }]} />;
 };
 
 const Mark = ({ dir }) => (
@@ -729,6 +722,7 @@ export default function App() {
   const addSheetRef = useRef(null);
   const loanSheetRef = useRef(null);
   const [addSheetClosing, setAddSheetClosing] = useState(false);
+  const [loanSheetClosing, setLoanSheetClosing] = useState(false);
   const [addSheetKind, setAddSheetKind] = useState('account');
   const [fabOpen, setFabOpen] = useState(false);
   const [fabLeaving, setFabLeaving] = useState(false);
@@ -782,16 +776,23 @@ export default function App() {
       addSheetFocusTimerRef.current = 0;
     }
   };
+  const canDragSheet = () =>
+    typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 639px)').matches;
   const sheetMotion = useSheetMotion(sheetRef, setSheetClosing, {
-    canDrag: () => true,
+    canDrag: canDragSheet,
     reducedMotion: prefersReducedMotion,
     onGrab: cancelSheetFocus,
     haptic: () => buzz(8)
   });
   const addSheetMotion = useSheetMotion(addSheetRef, setAddSheetClosing, {
-    canDrag: () => true,
+    canDrag: canDragSheet,
     reducedMotion: prefersReducedMotion,
     onGrab: cancelAddSheetFocus
+  });
+  const loanSheetMotion = useSheetMotion(loanSheetRef, setLoanSheetClosing, {
+    canDrag: canDragSheet,
+    reducedMotion: prefersReducedMotion,
+    haptic: () => buzz(8)
   });
   const [scrolled, setScrolled] = useState(false);
   const [todayStr, setTodayStr] = useState(getLocalTodayStr);
@@ -970,11 +971,10 @@ export default function App() {
     installWatchers.add(onChange);
     return () => installWatchers.delete(onChange);
   }, []);
-  const [hasNewBuild, setHasNewBuild] = useState(newBuildAnnounced);
+  const [hasNewBuild, setHasNewBuild] = useState(hasAnnouncedNewBuild);
   useEffect(() => {
-    const onAnnounce = () => setHasNewBuild(true);
-    newBuildWatchers.add(onAnnounce);
-    return () => newBuildWatchers.delete(onAnnounce);
+    if (hasAnnouncedNewBuild()) setHasNewBuild(true);
+    return subscribeNewBuild(() => setHasNewBuild(true));
   }, []);
   const [installHintOff, setInstallHintOff] = useState(readInstallHintOff);
   const hideInstallHint = () => {
@@ -1198,18 +1198,37 @@ export default function App() {
     leaveSettings();
   };
 
+  const keyboardShortcuts = data.settings.keyboardShortcuts !== false;
+  const keyStateRef = useRef(null);
+  useEffect(() => {
+    keyStateRef.current = { undo, fabOpen, keyboardShortcuts, navViews, go, leaveSettings, openSheet, openAddSheet };
+  });
+
   useEffect(() => {
     const onKey = (e) => {
       if (e.defaultPrevented || e.isComposing) return;
       const t = e.target;
       if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select'))) return;
       if (document.querySelector('dialog[open]')) return;
+      const { undo, fabOpen, keyboardShortcuts, navViews, go, leaveSettings, openSheet, openAddSheet } =
+        keyStateRef.current;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && undo) {
         e.preventDefault();
         undo.restore();
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape' && fabOpen) {
+        e.preventDefault();
+        setFabOpen(false);
+        return;
+      }
+      if (e.key === 'Escape' && viewRef.current === 'settings') {
+        e.preventDefault();
+        leaveSettings();
+        return;
+      }
+      if (!keyboardShortcuts) return;
       const n = Number(e.key);
       if (Number.isInteger(n) && n >= 1 && n <= navViews.length) {
         e.preventDefault();
@@ -1217,12 +1236,6 @@ export default function App() {
       } else if (e.key === ',') {
         e.preventDefault();
         go('settings');
-      } else if (e.key === 'Escape' && fabOpen) {
-        e.preventDefault();
-        setFabOpen(false);
-      } else if (e.key === 'Escape' && viewRef.current === 'settings') {
-        e.preventDefault();
-        leaveSettings();
       } else if (e.key === '/' && viewRef.current === 'today') {
         const searchBox = document.getElementById('history-search');
         if (!searchBox) return;
@@ -1239,7 +1252,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const sym = data.settings.currency || '$';
   const fmt = (amount) => {
@@ -1648,9 +1661,18 @@ export default function App() {
     const el = loanSheetRef.current;
     if (!el) return;
     if (editingLoan) {
-      if (!el.open) el.showModal();
-      if (rowEdit?.pay) requestAnimationFrame(() => el.querySelector('input[name="paid"]')?.focus());
+      if (!el.open) {
+        setLoanSheetClosing(false);
+        loanSheetMotion.reset();
+        el.showModal();
+      }
+      if (rowEdit?.pay) {
+        requestAnimationFrame(() => {
+          if (el.open && !loanSheetMotion.isInteracting()) el.querySelector('input[name="paid"]')?.focus();
+        });
+      }
     } else if (el.open) {
+      loanSheetMotion.reset();
       el.close();
     }
   }, [editingLoan?.id, rowEdit?.pay]);
@@ -1660,28 +1682,10 @@ export default function App() {
       ? [...categories, { id: 'cat-orphan', name: editing.category, color: UNKNOWN_INK }]
       : categories;
 
-  const sheetMemory = useMemo(() => {
-    const list = sheetKind === 'income' ? data.income : data.expenses;
-    const newestFirst = list.filter((e) => !e.subId && !e.debtId).sort((a, b) => (Number(b.id) || 0) - (Number(a.id) || 0));
-    const recent = [];
-    const recentKeys = new Set();
-    const notes = [];
-    const noteCategory = new Map();
-    for (const e of newestFirst) {
-      const note = (e.note || '').trim();
-      const key = `${note.toLowerCase()}|${e.category || ''}`;
-      const usable = sheetKind === 'income' || categories.some((c) => c.name === e.category);
-      if (recent.length < 4 && usable && !recentKeys.has(key)) {
-        recentKeys.add(key);
-        recent.push(e);
-      }
-      if (note && !noteCategory.has(note.toLowerCase())) {
-        noteCategory.set(note.toLowerCase(), e.category);
-        if (notes.length < 50) notes.push(note);
-      }
-    }
-    return { recent, notes, noteCategory };
-  }, [sheetKind, data.income, data.expenses, categories]);
+  const sheetMemory = useMemo(
+    () => buildSheetMemory(sheetKind === 'income' ? data.income : data.expenses, { kind: sheetKind, categories }),
+    [sheetKind, data.income, data.expenses, categories]
+  );
 
   const sheetDateReason = sheetDate ? uncountedReason(data.settings, todayStr, sheetDate) : null;
   const sheetSubMatch =
@@ -2808,13 +2812,19 @@ export default function App() {
   };
 
   const openLoanSheet = (debt, pay = false) => {
+    setLoanSheetClosing(false);
+    loanSheetMotion.reset();
     setPayEdit(null);
     setRowEdit({ list: 'debts', id: debt.id, ...(pay ? { pay: true } : {}) });
   };
 
   const closeLoanSheet = () => {
-    setPayEdit(null);
-    setRowEdit(null);
+    const clear = () => {
+      setPayEdit(null);
+      setRowEdit((r) => (r?.list === 'debts' ? null : r));
+    };
+    if (loanSheetRef.current?.open) loanSheetMotion.close(clear);
+    else clear();
   };
 
   const settleDebt = (debt, paid, message, accountId = debt.accountId) => {
@@ -3776,9 +3786,12 @@ export default function App() {
   const [introStep, setIntroStep] = useState(1);
   const [introCurrency, setIntroCurrency] = useState('$');
   const [introAmount, setIntroAmount] = useState('');
+  const [introCarryOver, setIntroCarryOver] = useState(false);
   const [introError, setIntroError] = useState('');
   const [introSaved, setIntroSaved] = useState(null);
+  const [introOpen, setIntroOpen] = useState(false);
   const introRef = useRef(null);
+  const introPreviewOpen = introOpen && introStep === 3 && Boolean(introSaved);
   const firstRun =
     !data.prefs.onboarded &&
     !storageCorrupted &&
@@ -3791,15 +3804,18 @@ export default function App() {
     if (!firstRun || introRef.current?.open || sheetRef.current?.open || askRef.current?.open) return;
     setIntroStep(1);
     setIntroAmount('');
+    setIntroCarryOver(false);
     setIntroError('');
     setIntroSaved(null);
     setIntroCurrency(data.settings.currency || '$');
     introRef.current?.showModal();
+    setIntroOpen(true);
     requestAnimationFrame(() => introRef.current?.querySelector('.btn.ink')?.focus());
   }, [firstRun, data.settings.currency]);
 
   const skipIntro = () => {
     setData((d) => ({ ...d, prefs: { ...d.prefs, onboarded: true } }));
+    setIntroOpen(false);
     introRef.current?.close();
   };
 
@@ -3822,14 +3838,21 @@ export default function App() {
       setIntroError('That allowance is too small to spread across the days left. Enter a bigger amount, or set it up in Settings.');
       return;
     }
-    commitSettings({ currency: introCurrency, monthlyBudget: introMonthly, dailyBudget: introDaily });
+    commitSettings({
+      currency: introCurrency,
+      monthlyBudget: introMonthly,
+      dailyBudget: introDaily,
+      carryOver: introCarryOver
+    });
+    setSettingsFormKey((k) => k + 1);
     setData((d) => ({ ...d, prefs: { ...d.prefs, onboarded: true } }));
-    setIntroSaved({ currency: introCurrency, daily: introDaily });
+    setIntroSaved({ currency: introCurrency, daily: introDaily, carryOver: introCarryOver });
     setIntroError('');
     setIntroStep(3);
   };
 
   const leaveIntro = (logFirst) => {
+    setIntroOpen(false);
     introRef.current?.close();
     if (logFirst) openSheet();
   };
@@ -4218,10 +4241,10 @@ export default function App() {
                 setFabOpen(false);
                 openAddSheet('goal');
               }}
-              aria-label="New savings goal"
+              aria-label="New goal"
             >
               <PiggyBank size={20} strokeWidth={2} aria-hidden="true" />
-              <span>Savings goals</span>
+              <span>New goal</span>
             </button>
           </div>
         </>
@@ -4548,17 +4571,21 @@ export default function App() {
           {view === 'today' && (
             <>
               <div className="today-col">
-                <section className="card day-card" aria-labelledby="today-label">
+                <section className="card day-card" aria-labelledby={introPreviewOpen ? undefined : 'today-label'}>
                   <div className="today">
+                    {!introPreviewOpen && (
                     <div className={`well ${showWell && isNeg ? 'debt' : ''}`} style={{ '--level': wellLevel }}>
                     {showWell && wellReady && (
                       <React.Suspense fallback={null}>
                         <LiquidWell level={Number(wellLevel)} />
                       </React.Suspense>
                     )}
-                    <h1 id="today-label" className="today-label">
-                      {!showWell ? 'Set your daily budget' : isNeg ? 'Over today by' : 'You can spend today'}
-                    </h1>
+                    <div className="well-head">
+                      <h1 id="today-label" className="today-label">
+                        {!showWell ? 'Set your daily budget' : isNeg ? 'Over today by' : 'You can spend today'}
+                      </h1>
+                      {showWell && <span className="date-stamp" aria-hidden="true">{stampDate(todayStr)}</span>}
+                    </div>
 
                     {!showWell ? (
                       <div className="budget-setup-box">
@@ -4581,19 +4608,17 @@ export default function App() {
                         </div>
                       </div>
                     ) : (
-                      <>
-                        <div
-                          key={stampKey}
-                          className={`stamp ${isNeg ? 'debt' : ''} ${stampDigitsClass} ${stampKey ? 'pressed' : ''}`}
-                        >
-                          <span className="sr-only">{fmt(Math.abs(wellAvailable))}</span>
-                          <span className="stamp-sym" aria-hidden="true">{sym}</span>
-                          <StampFigure value={wellAvailable} sym={sym} />
-                        </div>
-                        <span className="date-stamp" aria-hidden="true">{stampDate(todayStr)}</span>
-                      </>
+                      <div
+                        key={stampKey}
+                        className={`stamp ${isNeg ? 'debt' : ''} ${stampDigitsClass} ${stampKey ? 'pressed' : ''}`}
+                      >
+                        <span className="sr-only">{fmt(Math.abs(wellAvailable))}</span>
+                        <span className="stamp-sym" aria-hidden="true">{sym}</span>
+                        <StampFigure value={wellAvailable} sym={sym} />
+                      </div>
                     )}
                     </div>
+                    )}
                     {hasDaily ? (
                       <>
                         <p className="sr-only">{summaryLabel}.</p>
@@ -4606,13 +4631,13 @@ export default function App() {
                             <div>
                               <dt>Carried</dt>
                               <dd className={rolloverCarryover < 0 ? 'neg' : 'pos'}>
-                                <Money value={rolloverCarryover} sym={sym} />
+                                <Money value={rolloverCarryover} sym={sym} sign="both" />
                               </dd>
                             </div>
                           )}
                           <div>
                             <dt>Income</dt>
-                            <dd className={earnedToday > 0 ? 'pos' : ''}><Money value={earnedToday} sym={sym} /></dd>
+                            <dd className={earnedToday > 0 ? 'pos' : ''}><Money value={earnedToday} sym={sym} sign={earnedToday > 0 ? '+' : 'neg'} /></dd>
                           </div>
                           <div>
                             <dt>Spent</dt>
@@ -4726,23 +4751,31 @@ export default function App() {
                     )}
                   </div>
                   <div className={`month ${monthState}`}>
-                    <a className="month-line month-link" href="#/categories" aria-label={`${periodName} spending breakdown`}>
-                      <span className="month-name">
-                        {monthlyBudget > 0 ? periodName : `${periodName} spending`}
-                      </span>
-                      <span className="month-pct">
-                        {monthlyBudget > 0 ? (
-                          <><b>{percentMonthlyUsed.toFixed(0)}%</b><span className="sr-only"> used</span></>
-                        ) : (
-                          <><b>{fmt(totalMonthlyCommitted)}</b> spent</>
+                    <a className="month-link" href="#/categories" aria-label={`${periodName} spending breakdown`}>
+                      <span className="month-line">
+                        <span className="month-name">
+                          {monthlyBudget > 0 ? periodName : `${periodName} spending`}
+                        </span>
+                        <span className="month-pct">
+                          {monthlyBudget > 0 ? (
+                            <><b>{percentMonthlyUsed.toFixed(0)}%</b><span className="sr-only"> used</span></>
+                          ) : (
+                            <><b>{fmt(totalMonthlyCommitted)}</b> spent</>
+                          )}
+                        </span>
+                        {monthlyBudget > 0 && (
+                          <span className="month-left">
+                            <span className="num">{fmt(Math.abs(remainingMonthly))}</span> {remainingMonthly < 0 ? 'over' : 'left'}
+                          </span>
                         )}
+                        <ChevronRight className="month-chev" size={16} strokeWidth={2.25} aria-hidden="true" />
                       </span>
                       {monthlyBudget > 0 && (
-                        <span className="month-left">
-                          <span className="num">{fmt(Math.abs(remainingMonthly))}</span> {remainingMonthly < 0 ? 'over' : 'left'}
+                        <span className="month-bar" aria-hidden="true">
+                          <i style={{ '--pct': Math.min(1, Math.max(0, percentMonthlyUsed / 100)) }} />
+                          <b style={{ left: `${Math.min(100, Math.max(0, alertThresh))}%` }} />
                         </span>
                       )}
-                      <ChevronRight size={16} strokeWidth={2.25} aria-hidden="true" />
                     </a>
                   </div>
                 </section>
@@ -5046,6 +5079,7 @@ export default function App() {
                       const offset = i - (trend.length - 1);
                       const chosen = offset === periodOffset;
                       const share = trendSpendMax > 0 ? (t.total / trendSpendMax) * TREND_FILL_SHARE : 0;
+                      const fillPct = t.total > 0 ? Math.max(share, 3) : 0;
                       return (
                         <li key={t.start}>
                           <button
@@ -5056,10 +5090,10 @@ export default function App() {
                             onClick={() => goToPeriod(offset)}
                           >
                             <span className="trend-track">
-                              <span className="trend-amt num" aria-hidden="true">
+                              <span className="trend-amt num" style={{ bottom: `${fillPct}%` }} aria-hidden="true">
                                 {t.total > 0 ? trendLabel(t.total) : ''}
                               </span>
-                              <span className="trend-fill" style={{ '--i': i, height: `${t.total > 0 ? Math.max(share, 3) : 0}%` }} />
+                              <span className="trend-fill" style={{ '--i': i, '--bar-scale': fillPct / 100 }} />
                               {monthlyBudget > 0 && !trendBudgetOffScale && (
                                 <span
                                   className="trend-goal"
@@ -5103,17 +5137,16 @@ export default function App() {
                       </span>
                       <div className="subs-toggle" role="group" aria-label="Show subscription total by">
                         {[
-                          ['mo', 'Monthly', 'Monthly'],
-                          ['yr', 'Yearly', 'Yearly']
-                        ].map(([mode, shortLabel, label]) => (
+                          ['mo', 'Monthly'],
+                          ['yr', 'Yearly']
+                        ].map(([mode, label]) => (
                           <button
                             key={mode}
                             type="button"
                             aria-pressed={subTotalMode === mode}
                             onClick={() => setSubTotalMode(mode)}
                           >
-                            {shortLabel}
-                            <span className="sr-only"> {label}</span>
+                            {label}
                           </button>
                         ))}
                       </div>
@@ -5127,7 +5160,7 @@ export default function App() {
                       const next = nextBillDate(sub, todayStr);
                       const meta = [
                         sub.paused
-                          ? 'Paused'
+                          ? ''
                           : next
                             ? `Next ${shortDay(next)}`
                             : sub.billingDay
@@ -5138,7 +5171,7 @@ export default function App() {
                         .filter(Boolean)
                         .join(' · ');
                       return (
-                        <li key={sub.id} data-row={sub.id}>
+                        <li key={sub.id} data-row={sub.id} className={sub.paused ? 'sub-row is-paused' : 'sub-row'}>
                           {editingThis ? (
                             <form className="row-edit" onSubmit={(e) => saveSub(e, sub)}>
                               <label className="field grow">
@@ -5187,10 +5220,13 @@ export default function App() {
                                 type="button"
                                 className="row-open"
                                 onClick={() => setRowEdit({ list: 'subscriptions', id: sub.id })}
-                                aria-label={`Edit ${sub.name}, ${fmt(sub.cost)} a month`}
+                                aria-label={`Edit ${sub.name}, ${fmt(sub.cost)} a month${sub.paused ? ', paused' : ''}`}
                               >
                                 <span className="grow">
-                                  {sub.name}
+                                  <span className="sub-title">
+                                    <span>{sub.name}</span>
+                                    {sub.paused && <span className="sub-badge">Paused</span>}
+                                  </span>
                                   {meta && <small className="muted">{meta}</small>}
                                 </span>
                                 <span className="num">{fmt(sub.cost)}</span>
@@ -5333,7 +5369,7 @@ export default function App() {
                   <p className="card-empty">Cash is tracked here. Add a bank or e-wallet to track those too.</p>
                 )}
               </div>
-              <div className="radio-seg account-tabs" role="group" aria-label="Accounts sections">
+              <div className="account-tabs" role="group" aria-label="Accounts sections">
                 {[
                   ['balances', 'Balances'],
                   ['transfers', 'Transfers'],
@@ -5358,8 +5394,7 @@ export default function App() {
                     <dd className={sumBalances() < 0 ? 'neg' : 'pos'}><Money value={sumBalances()} sym={sym} /></dd>
                     {overdraftAccounts.length > 0 && (
                       <p className="accounts-deficit-note">
-                        Net of {overdraftAccounts.length === 1 ? `${overdraftAccounts[0].name} deficit` : 'overdrawn accounts'}:
-                        {' '}<span className="num">{fmt(beforeDeficit)}</span>
+                        Excluding overdrawn accounts: <span className="num">{fmt(beforeDeficit)}</span>
                       </p>
                     )}
                   </div>
@@ -5388,6 +5423,8 @@ export default function App() {
                   {accountRows.map((acc) => {
                     const editingThis = rowEdit?.list === 'accounts' && rowEdit.id === acc.id;
                     const live = acc.live;
+                    const canTransferIn =
+                      live < 0 && (!acc.isCashRow || accounts.some((a) => balanceOf(a) >= Math.abs(live)));
                     const editPresets = ACCOUNT_PRESETS[editAccountType] || ACCOUNT_PRESETS.bank;
                     const rowKey = acc.isCashRow ? 'cash' : acc.id;
                     return (
@@ -5511,21 +5548,6 @@ export default function App() {
                               {acc.isCashRow ? 'Cash' : accountTypeLabel(acc.type)}
                             </span>
                             <span className={`acct-balance ${live < 0 ? 'neg' : ''}`}>
-                              {live < 0 && (
-                                <span
-                                  className="overdraft-flag"
-                                  tabIndex={0}
-                                  aria-describedby={`od-${rowKey}`}
-                                  aria-label={`${acc.name} is overdrawn`}
-                                >
-                                  <TriangleAlert size={16} strokeWidth={2.25} aria-hidden="true" />
-                                  <span className="overdraft-pop" id={`od-${rowKey}`} role="tooltip">
-                                    {acc.isCashRow
-                                      ? 'Cash is below zero. Add cash or correct the balance.'
-                                      : `${acc.name} is below zero. Transfer money in to clear it.`}
-                                  </span>
-                                </span>
-                              )}
                               <Money value={live} sym={sym} />
                             </span>
                             <div
@@ -5571,7 +5593,7 @@ export default function App() {
                                 >
                                   View entries
                                 </button>
-                                {live < 0 && (!acc.isCashRow || accounts.some((a) => balanceOf(a) >= Math.abs(live))) && (
+                                {canTransferIn && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -5627,6 +5649,32 @@ export default function App() {
                                 )}
                               </div>
                             </div>
+                            {live < 0 && (
+                              <button
+                                type="button"
+                                className="overdraft-warn"
+                                onClick={() => {
+                                  if (canTransferIn) {
+                                    const donor = accounts.find((a) => a.id !== acc.id && balanceOf(a) >= Math.abs(live));
+                                    openAddSheet('transfer', {
+                                      fromId: donor?.id ?? null,
+                                      toId: acc.isCashRow ? null : acc.id,
+                                      amount: round2(Math.abs(live))
+                                    });
+                                  } else {
+                                    startEditAccount(acc);
+                                  }
+                                }}
+                                aria-label={
+                                  canTransferIn
+                                    ? `${acc.name} is overdrawn. Transfer ${fmt(Math.abs(live))} in to clear.`
+                                    : `${acc.name} is overdrawn. Edit balance to clear.`
+                                }
+                              >
+                                <TriangleAlert size={16} strokeWidth={2.25} aria-hidden="true" />
+                                <span>{canTransferIn ? 'Overdrawn · Transfer in to clear' : 'Overdrawn · Edit balance'}</span>
+                              </button>
+                            )}
                           </>
                         )}
                       </li>
@@ -5635,12 +5683,29 @@ export default function App() {
                   </ul>
                 </>
               )}
-              {accountsTab === 'transfers' && hasAccounts && (
+              {accountsTab === 'transfers' && (
               <div className="transfers">
                 <div className="card-title-row">
                   <h2>Transfers</h2>
                 </div>
-                {transfersByWhen.length === 0 ? (
+                {!hasAccounts ? (
+                  <div className="empty-state">
+                    <span className="empty-state-icon" aria-hidden="true">
+                      <Wallet size={20} strokeWidth={2} />
+                    </span>
+                    <div className="empty-state-copy">
+                      <strong>No accounts to transfer between yet</strong>
+                      <p>Add a bank or e-wallet to move money between accounts and cash.</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn ink"
+                      onClick={() => openAddSheet('account')}
+                    >
+                      Add account
+                    </button>
+                  </div>
+                ) : transfersByWhen.length === 0 ? (
                   <div className="empty-state">
                     <span className="empty-state-icon" aria-hidden="true">
                       <ArrowLeftRight size={20} strokeWidth={2} />
@@ -5712,7 +5777,7 @@ export default function App() {
                         })}
                       </ul>
                 )}
-                {transfersByWhen.length > TRANSFERS_SHOWN && (
+                {hasAccounts && transfersByWhen.length > TRANSFERS_SHOWN && (
                       <button
                         type="button"
                         className="text-btn transfers-more"
@@ -5865,7 +5930,7 @@ export default function App() {
                               )}
                               {history.length > 0 && (
                                 <>
-                                  <h2 className="loan-sub">Set aside</h2>
+                                  <h3 className="loan-sub">Set aside</h3>
                                   <ul className="pay-list" aria-label={`Money set aside for ${goal.name}`}>
                                     {history.map((c) =>
                                       contributionEditId === c.id ? (
@@ -6174,14 +6239,16 @@ export default function App() {
                 </form>
               </section>
 
-              <section className="card pad settings-cats" id="categories-settings" aria-label="Categories">
-                <Fold
-                  id="categories-settings-body"
-                  label="Categories"
-                  open={categoriesOpen}
-                  onToggle={() => setPref('categoriesOpen', !categoriesOpen)}
-                  summary={`${categories.length} categories`}
-                />
+              <section className="card pad settings-cats" id="categories-settings" aria-labelledby="categories-settings-heading">
+                <h2 id="categories-settings-heading" className="fold-heading">
+                  <Fold
+                    id="categories-settings-body"
+                    label="Categories"
+                    open={categoriesOpen}
+                    onToggle={() => setPref('categoriesOpen', !categoriesOpen)}
+                    summary={`${categories.length} categories`}
+                  />
+                </h2>
                 <div className="fold-body" id="categories-settings-body" hidden={!categoriesOpen}>
                 <div className="cat-head" aria-hidden="true">
                   <span>Ink</span>
@@ -6316,6 +6383,34 @@ export default function App() {
                 <p className="card-note" role="status" aria-live="polite">
                   {updateState === 'idle' ? '' : updateLabel}
                 </p>
+                <div className="settings-form">
+                  <div className="field">
+                    <span id="keyboard-shortcuts-label">Keyboard shortcuts</span>
+                    <fieldset className="radio-seg" aria-labelledby="keyboard-shortcuts-label">
+                      <label>
+                        <input
+                          type="radio"
+                          name="keyboardShortcuts"
+                          value="on"
+                          checked={keyboardShortcuts}
+                          onChange={() => commitSettings({ keyboardShortcuts: true })}
+                        />
+                        <span>On</span>
+                      </label>
+                      <label>
+                        <input
+                          type="radio"
+                          name="keyboardShortcuts"
+                          value="off"
+                          checked={!keyboardShortcuts}
+                          onChange={() => commitSettings({ keyboardShortcuts: false })}
+                        />
+                        <span>Off</span>
+                      </label>
+                    </fieldset>
+                    <small>Single-key shortcuts for views, search, and adding entries. Modifier keys still work.</small>
+                  </div>
+                </div>
               </section>
 
               <ConsentCard />
@@ -6559,7 +6654,11 @@ export default function App() {
               <small className="hint amount-preview">= {fmt(amountExprVal)}</small>
             )}
           </div>
-          <fieldset className="chips cat-chips" hidden={sheetKind === 'income'} aria-labelledby="chips-name">
+          <fieldset
+            className={`chips cat-chips ${sheetCategories.length <= 6 ? 'cat-chips-wrap' : 'cat-chips-scroll'}`}
+            hidden={sheetKind === 'income'}
+            aria-labelledby="chips-name"
+          >
             <legend>
               <span id="chips-name">Category</span>
               <button
@@ -6616,10 +6715,11 @@ export default function App() {
             }}
           >
             <span className="sheet-more-text">{sheetNote || 'Add note'}</span>
-            <span className="when-label">
-              {whenLabel}
-              {sheetExtraOpen ? ' · Done' : ' · Change'}
-            </span>
+            {sheetExtraOpen ? (
+              <span className="sheet-more-done">Done</span>
+            ) : (
+              <span className="when-label">{whenLabel} · Change</span>
+            )}
           </button>
           <div id="sheet-extra" className="sheet-extra" hidden={!sheetExtraOpen}>
             <label className="field">
@@ -6712,7 +6812,7 @@ export default function App() {
                   Duplicate
                 </button>
               ) : (
-                <button type="submit" data-again="1" className="btn text-btn big">
+                <button type="submit" data-again="1" className="btn text-btn">
                   Save &amp; add another
                 </button>
               )}
@@ -6720,6 +6820,18 @@ export default function App() {
                 {editing ? 'Save changes' : sheetKind === 'income' ? 'Log income' : 'Log expense'}
               </button>
             </div>
+            {editing && (
+              <button
+                type="button"
+                className="btn danger full"
+                onClick={() => {
+                  const target = editing;
+                  closeSheet(() => deleteExpense(target));
+                }}
+              >
+                Delete
+              </button>
+            )}
           </div>
         </form>
       </dialog>
@@ -6984,8 +7096,13 @@ export default function App() {
 
       <dialog
         ref={loanSheetRef}
-        className="sheet loan-sheet"
+        className={`sheet loan-sheet ${loanSheetClosing ? 'closing' : ''}`}
         aria-labelledby="loan-sheet-title"
+        onClose={() => {
+          setLoanSheetClosing(false);
+          setPayEdit(null);
+          setRowEdit((r) => (r?.list === 'debts' ? null : r));
+        }}
         onCancel={(e) => {
           e.preventDefault();
           closeLoanSheet();
@@ -6994,7 +7111,13 @@ export default function App() {
       >
         {editingLoan && editingLoanSum && (
           <div className="sheet-body loan-sheet-body">
-            <div className="sheet-head loan-sheet-head">
+            <div
+              className="sheet-head loan-sheet-head"
+              onPointerDown={loanSheetMotion.onPointerDown}
+              onPointerMove={loanSheetMotion.onPointerMove}
+              onPointerUp={loanSheetMotion.onPointerUp}
+              onPointerCancel={loanSheetMotion.onPointerCancel}
+            >
               <span className="sheet-grip" aria-hidden="true" />
               <div className="loan-sheet-heading">
                 <h2 id="loan-sheet-title">{editingLoan.person}</h2>
@@ -7044,6 +7167,7 @@ export default function App() {
         ref={introRef}
         className="sheet intro"
         aria-labelledby="intro-title"
+        onClose={() => setIntroOpen(false)}
         onCancel={(e) => {
           e.preventDefault();
           skipIntro();
@@ -7067,6 +7191,9 @@ export default function App() {
 
           {introStep === 1 && (
             <>
+              <p className="intro-lead">
+                Enter your monthly allowance and pera splits it into one clear number you can spend today.
+              </p>
               <div className="sheet-foot">
                 <button
                   type="button"
@@ -7130,6 +7257,21 @@ export default function App() {
                   ? `That's about ${introMoney(introDaily)} a day until ${periodLastDay}.`
                   : 'Enter your allowance to see your daily number.'}
               </p>
+              <div className="intro-carry">
+                <label className="intro-toggle">
+                  <input
+                    type="checkbox"
+                    name="carryOver"
+                    checked={introCarryOver}
+                    onChange={(e) => setIntroCarryOver(e.target.checked)}
+                    aria-describedby="intro-carry-help"
+                  />
+                  <span>Carry over</span>
+                </label>
+                <p id="intro-carry-help" className="hint">
+                  Off by default so each day starts fresh. Turn on to roll unspent money and overspending into tomorrow.
+                </p>
+              </div>
               {introError && (
                 <p className="hint intro-error" role="alert">
                   {introError}
@@ -7156,7 +7298,9 @@ export default function App() {
           {introStep === 3 && introSaved && (
             <>
               <p className="intro-lead">
-                Here's your daily number for the rest of this month. You can turn carry over on in settings.
+                {introSaved.carryOver
+                  ? "Here's your daily number for the rest of this month. Unspent money and overspending will carry over, and you can change this anytime in Settings."
+                  : "Here's your daily number for the rest of this month. Each day starts fresh, and you can turn carry over on anytime in Settings."}
               </p>
               <div className="well intro-well" style={{ '--level': '1' }}>
                 <span className="intro-label">You can spend today</span>
