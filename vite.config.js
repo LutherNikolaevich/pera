@@ -97,6 +97,31 @@ const minifyCssAssets = () => ({
   }
 });
 
+export const patchInlinedCssDeps = (source, inlinedCss, fileLabel = 'bundle.js') => {
+  const patched = source.includes('__vite__mapDeps')
+    ? source.replace(
+        /(const __vite__mapDeps=\(i,m=__vite__mapDeps,d=\(m\.f\|\|\(m\.f=\[)([^\]]*)(\]\)\)\)=>i\.map\(i=>d\[i\]\))/,
+        (whole, prefix, list, suffix) => {
+          let changed = false;
+          const nextList = list.replace(/(["'`])([^"'`]+)\1/g, (quoted, q, entry) => {
+            if (inlinedCss.has(basename(entry))) {
+              changed = true;
+              return `${q}${q}`;
+            }
+            return quoted;
+          });
+          return changed ? `${prefix}${nextList}${suffix}.filter(Boolean)` : whole;
+        }
+      )
+    : source;
+  for (const cssName of inlinedCss) {
+    if (patched.includes(cssName)) {
+      throw new Error(`Inlined CSS ${cssName} is still referenced in ${fileLabel} after __vite__mapDeps patching`);
+    }
+  }
+  return patched;
+};
+
 const inlineCriticalCss = () => {
   let outDir = 'dist';
   return {
@@ -162,21 +187,7 @@ const inlineCriticalCss = () => {
       for (const jsFile of walk(outDir)) {
         if (!jsFile.endsWith('.js')) continue;
         const source = readFileSync(jsFile, 'utf8');
-        if (!source.includes('__vite__mapDeps')) continue;
-        const patched = source.replace(
-          /(const __vite__mapDeps=\(i,m=__vite__mapDeps,d=\(m\.f\|\|\(m\.f=\[)([^\]]*)(\]\)\)\)=>i\.map\(i=>d\[i\]\))/,
-          (whole, prefix, list, suffix) => {
-            let changed = false;
-            const nextList = list.replace(/(["'`])([^"'`]+)\1/g, (quoted, q, entry) => {
-              if (inlinedCss.has(basename(entry))) {
-                changed = true;
-                return `${q}${q}`;
-              }
-              return quoted;
-            });
-            return changed ? `${prefix}${nextList}${suffix}.filter(Boolean)` : whole;
-          }
-        );
+        const patched = patchInlinedCssDeps(source, inlinedCss, relative(outDir, jsFile));
         if (patched !== source) writeFileSync(jsFile, patched);
       }
     }
@@ -215,29 +226,12 @@ const deferredCssDev = () => ({
   }
 });
 
-const preloadFont = () => ({
-  name: 'pera-preload-font',
-  apply: 'build',
-  transformIndexHtml(_html, ctx) {
-    const font = Object.keys(ctx.bundle || {}).find((name) => /-latin-wdth-normal-.*\.woff2$/.test(name));
-    if (!font) return [];
-    return [
-      {
-        tag: 'link',
-        attrs: { rel: 'preload', as: 'font', type: 'font/woff2', href: `./${font}`, crossorigin: '', fetchpriority: 'low' },
-        injectTo: 'head'
-      }
-    ];
-  }
-});
-
 export default defineConfig({
   base: './',
   plugins: [
     react(),
     contentSecurityPolicy(),
     deferredCssDev(),
-    preloadFont(),
     minifyCssAssets(),
     inlineCriticalCss(),
     precompress(),

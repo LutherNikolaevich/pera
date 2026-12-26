@@ -776,19 +776,21 @@ export default function App() {
       addSheetFocusTimerRef.current = 0;
     }
   };
+  const canDragSheet = () =>
+    typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 639px)').matches;
   const sheetMotion = useSheetMotion(sheetRef, setSheetClosing, {
-    canDrag: () => true,
+    canDrag: canDragSheet,
     reducedMotion: prefersReducedMotion,
     onGrab: cancelSheetFocus,
     haptic: () => buzz(8)
   });
   const addSheetMotion = useSheetMotion(addSheetRef, setAddSheetClosing, {
-    canDrag: () => true,
+    canDrag: canDragSheet,
     reducedMotion: prefersReducedMotion,
     onGrab: cancelAddSheetFocus
   });
   const loanSheetMotion = useSheetMotion(loanSheetRef, setLoanSheetClosing, {
-    canDrag: () => true,
+    canDrag: canDragSheet,
     reducedMotion: prefersReducedMotion,
     haptic: () => buzz(8)
   });
@@ -5077,6 +5079,7 @@ export default function App() {
                       const offset = i - (trend.length - 1);
                       const chosen = offset === periodOffset;
                       const share = trendSpendMax > 0 ? (t.total / trendSpendMax) * TREND_FILL_SHARE : 0;
+                      const fillPct = t.total > 0 ? Math.max(share, 3) : 0;
                       return (
                         <li key={t.start}>
                           <button
@@ -5087,10 +5090,10 @@ export default function App() {
                             onClick={() => goToPeriod(offset)}
                           >
                             <span className="trend-track">
-                              <span className="trend-amt num" aria-hidden="true">
+                              <span className="trend-amt num" style={{ bottom: `${fillPct}%` }} aria-hidden="true">
                                 {t.total > 0 ? trendLabel(t.total) : ''}
                               </span>
-                              <span className="trend-fill" style={{ '--i': i, height: `${t.total > 0 ? Math.max(share, 3) : 0}%` }} />
+                              <span className="trend-fill" style={{ '--i': i, '--bar-scale': fillPct / 100 }} />
                               {monthlyBudget > 0 && !trendBudgetOffScale && (
                                 <span
                                   className="trend-goal"

@@ -12,6 +12,7 @@ import {
 const DISMISS_PROJECTION = 0.4;
 const REDUCED_CLOSE_MS = 180;
 const CSS_CLOSE_MS = 220;
+const WAAPI_CLOSE_MS = 200;
 
 const heightOf = (el) => el.offsetHeight || el.getBoundingClientRect().height || window.innerHeight;
 
@@ -42,6 +43,7 @@ export function useSheetMotion(dialogRef, setClosing, options = {}) {
     mRef.current = {
       raf: 0,
       timer: 0,
+      anim: null,
       phase: 'idle',
       y: 0,
       v: 0,
@@ -56,6 +58,10 @@ export function useSheetMotion(dialogRef, setClosing, options = {}) {
       const m = mRef.current;
       if (m.raf) cancelAnimationFrame(m.raf);
       if (m.timer) clearTimeout(m.timer);
+      if (m.anim) {
+        m.anim.cancel();
+        m.anim = null;
+      }
     },
     []
   );
@@ -70,12 +76,16 @@ export function useSheetMotion(dialogRef, setClosing, options = {}) {
       clearTimeout(m.timer);
       m.timer = 0;
     }
+    if (m.anim) {
+      m.anim.cancel();
+      m.anim = null;
+    }
   };
 
   const finalize = (el, after) => {
     const m = mRef.current;
-    clearTimers();
     if (el.open) el.close();
+    clearTimers();
     el.style.transform = '';
     el.style.animation = '';
     el.style.willChange = '';
@@ -136,10 +146,8 @@ export function useSheetMotion(dialogRef, setClosing, options = {}) {
     const el = dialogRef.current;
     if (!el || !el.open || m.phase === 'closing') return;
     const opts = optionsRef.current;
-    if (m.raf) {
-      cancelAnimationFrame(m.raf);
-      m.raf = 0;
-    }
+    const startY = m.phase === 'idle' ? 0 : Math.max(0, readY(el));
+    clearTimers();
     m.pointerId = null;
     m.phase = 'closing';
     setClosing(true);
@@ -157,9 +165,28 @@ export function useSheetMotion(dialogRef, setClosing, options = {}) {
       }, CSS_CLOSE_MS);
       return;
     }
-    const height = heightOf(el);
-    m.y = Math.min(Math.max(readY(el), 0), height);
-    runSpring(height, Math.max(m.v, 0), SPRING_CLOSE, () => finalize(el, after));
+    if (typeof el.animate === 'function') {
+      const anim = el.animate(
+        [
+          { transform: startY ? `translateY(${startY}px)` : 'translateY(0)' },
+          { transform: 'translateY(100%)' }
+        ],
+        { duration: WAAPI_CLOSE_MS, easing: 'cubic-bezier(0.32, 0.72, 0, 1)', fill: 'forwards' }
+      );
+      m.anim = anim;
+      anim.finished.then(
+        () => {
+          if (m.anim !== anim) return;
+          finalize(el, after);
+        },
+        () => {}
+      );
+      return;
+    }
+    m.timer = setTimeout(() => {
+      m.timer = 0;
+      finalize(el, after);
+    }, CSS_CLOSE_MS);
   };
 
   const onPointerDown = (e) => {
@@ -170,10 +197,10 @@ export function useSheetMotion(dialogRef, setClosing, options = {}) {
     const el = dialogRef.current;
     if (!el) return;
     if (m.pointerId !== null && m.pointerId !== e.pointerId) return;
+    const y = readY(el);
     clearTimers();
     if (m.phase === 'closing') setClosing(false);
     opts.onGrab?.();
-    const y = readY(el);
     m.phase = 'drag';
     m.y = y;
     m.v = 0;

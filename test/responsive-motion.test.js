@@ -118,3 +118,15 @@ test('key containers wrap cleanly for 320x568 200% text scaling reflow', () => {
   assert.match(deferredCss, /\.loan-list li\.loan-row\s*\{[^}]*flex-wrap:\s*wrap;/);
   assert.match(deferredCss, /\.loans-due\s*\{[^}]*flex-wrap:\s*wrap;/);
 });
+
+test('Today Earlier ledger wraps header and carried stamps under narrow container widths', () => {
+  assert.match(indexCss, /\.day-card\s*\{\s*container:\s*today \/ inline-size;/);
+  assert.doesNotMatch(indexCss, /\.today\s*\{\s*container:\s*today \/ inline-size;/);
+  const start = deferredCss.indexOf('@container today (width < 15rem)');
+  assert.ok(start >= 0, 'expected @container today (width < 15rem)');
+  const block = deferredCss.slice(start, deferredCss.indexOf('@container history (width < 15rem)', start));
+  assert.match(block, /\.ledger-head\s*\{[^}]*flex-wrap:\s*wrap;/);
+  assert.match(block, /\.ledger-head span:first-child\s*\{[^}]*width:\s*auto;/);
+  assert.match(block, /\.ledger-row\.past\s*\{[^}]*flex-wrap:\s*wrap;/);
+  assert.match(block, /\.ledger-row \.mini-stamp\s*\{[^}]*max-width:\s*100%;[^}]*white-space:\s*normal;/);
+});

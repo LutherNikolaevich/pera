@@ -98,11 +98,11 @@ test('row actions reveal instead of deleting on swipe', () => {
 
 test('desktop gate blocks widths from 1000px before mounting the app', () => {
   assert.equal(DESKTOP_QUERY, '(min-width: 1000px)');
-  const main = read('../src/main.jsx');
-  const root = main.slice(main.indexOf('function Root()'));
+  const boot = read('../src/boot.jsx');
+  const root = boot.slice(boot.indexOf('function Root()'));
   assert.match(root, /const desktop = useDesktopGate\(\)/);
   assert.match(root, /if \(desktop\) return <DesktopGate \/>/);
-  assert.match(root, /<App \/>/);
+  assert.match(root, /<AppComponent \/>/);
   assert.doesNotMatch(css + deferred, /@media\s*\([^)]*(?:width\s*>=\s*(?:1000|1280|1536)px|min-width:\s*(?:1000|1280|1536)px)/);
 });
 
